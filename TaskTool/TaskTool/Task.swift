@@ -93,6 +93,61 @@ enum TaskRecurrence: String, Codable, CaseIterable, Hashable {
     }
 }
 
+enum FollowUpChannel: String, Codable, CaseIterable, Hashable {
+    case email
+    case teams
+    case slack
+    case meeting
+    case call
+    case other
+
+    var displayName: String {
+        switch self {
+        case .email: return "Email"
+        case .teams: return "Teams"
+        case .slack: return "Slack"
+        case .meeting: return "Meeting"
+        case .call: return "Call"
+        case .other: return "Other"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .email: return "envelope"
+        case .teams: return "bubble.left.and.bubble.right"
+        case .slack: return "number"
+        case .meeting: return "person.2"
+        case .call: return "phone"
+        case .other: return "bell.badge"
+        }
+    }
+}
+
+struct FollowUpEntry: Codable, Hashable, Identifiable {
+    var date: Date
+    var person: String?
+    var channel: FollowUpChannel?
+    var note: String
+
+    var id: String {
+        "\(date.timeIntervalSince1970)|\(person ?? "")|\(channel?.rawValue ?? "")|\(note)"
+    }
+
+    init(
+        date: Date = Date(),
+        person: String? = nil,
+        channel: FollowUpChannel? = nil,
+        note: String = ""
+    ) {
+        self.date = date
+        let trimmedPerson = person?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.person = (trimmedPerson?.isEmpty == false) ? trimmedPerson : nil
+        self.channel = channel
+        self.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 struct Task: Identifiable, Codable, Hashable {
     let id: UUID
     var title: String
@@ -102,10 +157,13 @@ struct Task: Identifiable, Codable, Hashable {
     var recurrence: TaskRecurrence?
     var dueDate: Date?
     var tags: [String]
+    var waitingOn: String?
+    var stakeholders: [String]
     var created: Date
     var updated: Date
     var completedAt: Date?
     var pingHistory: [Date]?
+    var followUps: [FollowUpEntry]
     var body: String
     /// IDs of tasks bundled inside this task, when this task acts as a bundle "container" card
     /// created by drag-dropping one task onto another. Empty for ordinary, non-bundle tasks.
@@ -123,7 +181,14 @@ struct Task: Identifiable, Codable, Hashable {
 
     /// True when this task is a bundle container (holds one or more other tasks).
     var isBundle: Bool { !bundledTaskIDs.isEmpty }
-    var lastPingAt: Date? { pingHistory?.max() }
+    var lastPingAt: Date? {
+        let dates = (pingHistory ?? []) + followUps.map(\.date)
+        return dates.max()
+    }
+    var latestFollowUp: FollowUpEntry? {
+        let legacyEntries = (pingHistory ?? []).map { FollowUpEntry(date: $0) }
+        return (followUps + legacyEntries).max(by: { $0.date < $1.date })
+    }
 
     init(
         id: UUID = UUID(),
@@ -134,10 +199,13 @@ struct Task: Identifiable, Codable, Hashable {
         recurrence: TaskRecurrence? = nil,
         dueDate: Date? = nil,
         tags: [String] = [],
+        waitingOn: String? = nil,
+        stakeholders: [String] = [],
         created: Date = Date(),
         updated: Date = Date(),
         completedAt: Date? = nil,
         pingHistory: [Date]? = nil,
+        followUps: [FollowUpEntry] = [],
         body: String = "",
         bundledTaskIDs: [UUID] = [],
         parentBundleID: UUID? = nil,
@@ -151,10 +219,14 @@ struct Task: Identifiable, Codable, Hashable {
         self.recurrence = recurrence
         self.dueDate = dueDate
         self.tags = tags
+        let trimmedWaiting = waitingOn?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.waitingOn = (trimmedWaiting?.isEmpty == false) ? trimmedWaiting : nil
+        self.stakeholders = stakeholders
         self.created = created
         self.updated = updated
         self.completedAt = completedAt
         self.pingHistory = pingHistory
+        self.followUps = followUps
         self.body = body
         self.bundledTaskIDs = bundledTaskIDs
         self.parentBundleID = parentBundleID

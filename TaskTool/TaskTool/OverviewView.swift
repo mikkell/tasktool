@@ -18,6 +18,12 @@ private enum OverviewCalendar {
             components.day ?? 0
         )
     }
+
+    static func date(fromDayKey key: String) -> Date? {
+        let parts = key.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar().date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
 }
 
 private enum OverviewUrgency: Int {
@@ -61,7 +67,9 @@ private enum OverviewUrgency: Int {
 
 private struct RankedOverviewTask: Identifiable {
     let task: Task
-    let urgency: OverviewUrgency
+    let priority: TaskPriority?
+    let urgency: OverviewUrgency?
+    let effectiveDueDate: Date?
 
     var id: UUID { task.id }
 }
@@ -77,6 +85,13 @@ struct OverviewView: View {
     @State private var errorMessage = ""
     @State private var isOutlookEmailDropTargeted = false
     @State private var newHabitName = ""
+    @State private var quickReminderTitle = ""
+    @State private var quickReminderHasDate = false
+    @State private var quickReminderDate = Date()
+    @State private var showingNewReminderSheet = false
+    @State private var reminderToEdit: OverviewReminder?
+    @State private var followUpTaskTarget: Task?
+    @AppStorage("notificationsStalePingDays") private var stalePingDays = 3
 
     private var todayStart: Date {
         OverviewCalendar.calendar().startOfDay(for: currentDate)
@@ -139,20 +154,23 @@ struct OverviewView: View {
         }.count
     }
 
-    private static let maxAttentionTasks = 3
-    private static let attentionTag = "Important!"
+    private static let maxAttentionTasks = 5
 
     private var rankedTasks: [RankedOverviewTask] {
         let calendar = OverviewCalendar.calendar()
         let lastDueSoonDay = calendar.date(byAdding: .day, value: 7, to: todayStart) ?? todayStart
 
         return filteredBoardTasks.compactMap { task in
-            guard !taskStore.isDoneTask(task),
-                  task.tags.contains(where: { $0.caseInsensitiveCompare(Self.attentionTag) == .orderedSame })
-            else { return nil }
-            let dueDay = task.dueDate.map { calendar.startOfDay(for: $0) }
-            let urgency: OverviewUrgency?
+            guard !taskStore.isDoneTask(task) else { return nil }
+            let effectiveDueDate = task.dueDate ?? (task.isBundle
+                ? taskStore.childTasks(of: task).compactMap(\.dueDate).min()
+                : nil)
+            let dueDay = effectiveDueDate.map { calendar.startOfDay(for: $0) }
+            let hasAttentionPriority = task.priority.map { $0 >= .medium } ?? false
+            let isDueForAttention = dueDay.map { $0 <= lastDueSoonDay } ?? false
+            guard hasAttentionPriority || isDueForAttention else { return nil }
 
+            let urgency: OverviewUrgency?
             if let dueDay, dueDay < todayStart {
                 urgency = .overdue
             } else if dueDay == todayStart {
@@ -167,14 +185,32 @@ struct OverviewView: View {
                 urgency = nil
             }
 
-            guard let urgency else { return nil }
-            return RankedOverviewTask(task: task, urgency: urgency)
+            return RankedOverviewTask(
+                task: task,
+                priority: task.priority,
+                urgency: urgency,
+                effectiveDueDate: effectiveDueDate
+            )
         }
         .sorted { lhs, rhs in
-            if lhs.urgency.rawValue != rhs.urgency.rawValue {
-                return lhs.urgency.rawValue < rhs.urgency.rawValue
+            let lhsUrgency = lhs.urgency?.rawValue ?? Int.max
+            let rhsUrgency = rhs.urgency?.rawValue ?? Int.max
+            if lhsUrgency != rhsUrgency {
+                return lhsUrgency < rhsUrgency
             }
-            switch (lhs.task.dueDate, rhs.task.dueDate) {
+            if lhs.priority != rhs.priority {
+                switch (lhs.priority, rhs.priority) {
+                case let (left?, right?):
+                    return left > right
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                case (nil, nil):
+                    break
+                }
+            }
+            switch (lhs.effectiveDueDate, rhs.effectiveDueDate) {
             case let (left?, right?) where left != right:
                 return left < right
             case (_?, nil):
@@ -240,8 +276,10 @@ struct OverviewView: View {
                 header
                 metrics
                 dailyFocus
+                remindersSection
                 habitTracker
                 priorityTasks
+                waitingOnSection
             }
             .padding(28)
             .frame(maxWidth: 1080, alignment: .leading)
@@ -249,6 +287,11 @@ struct OverviewView: View {
         }
         .background(Color.taskToolBoardBackground)
         .onAppear(perform: refreshDailyFocus)
+        .onChange(of: taskStore.canEditStorage) { _, canEdit in
+            if canEdit {
+                refreshDailyFocus()
+            }
+        }
         .onDrop(of: outlookEmailDropTypes, isTargeted: $isOutlookEmailDropTargeted) { providers in
             if let fileProvider = providers.first(where: {
                 $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
@@ -318,6 +361,12 @@ struct OverviewView: View {
             } catch {
                 return
             }
+            guard taskStore.canEditStorage else { return }
+            let dateKey = OverviewCalendar.dayKey(for: currentDate)
+            let alreadySaved = taskStore.settings.overviewFocusDate == dateKey
+                && taskStore.settings.overviewFocusNote == focusNote
+                && Set(taskStore.settings.overviewFocusTaskIDs) == selectedFocusTaskIDs
+            guard !alreadySaved else { return }
             saveDailyFocus()
         }
         .sheet(item: $taskToOpen) { task in
@@ -332,6 +381,18 @@ struct OverviewView: View {
         .sheet(item: $taskForDueDate) { task in
             OverviewDueDateSheet(task: task)
                 .modifier(DeferAutomaticSync())
+        }
+        .sheet(isPresented: $showingNewReminderSheet) {
+            OverviewReminderSheet(existing: nil) { reminder in
+                saveReminder(reminder)
+            }
+            .modifier(DeferAutomaticSync())
+        }
+        .sheet(item: $reminderToEdit) { reminder in
+            OverviewReminderSheet(existing: reminder) { updated in
+                saveReminder(updated)
+            }
+            .modifier(DeferAutomaticSync())
         }
         .alert("Overview Error", isPresented: $showingError) {
             Button("OK", role: .cancel) {}
@@ -484,6 +545,163 @@ struct OverviewView: View {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private var sortedReminders: [OverviewReminder] {
+        taskStore.settings.overviewReminders.sorted { lhs, rhs in
+            switch (lhs.date, rhs.date) {
+            case let (l?, r?) where l != r:
+                return l < r
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+        }
+    }
+
+    private var remindersSection: some View {
+        let reminders = sortedReminders
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Notes & Reminders", systemImage: "pin.circle")
+                    .font(.title2.bold())
+                Spacer()
+                Button {
+                    showingNewReminderSheet = true
+                } label: {
+                    Label("Add Detailed…", systemImage: "plus")
+                }
+                .disabled(!taskStore.canEditStorage)
+            }
+
+            if reminders.isEmpty {
+                Text("Keep track of important milestones, timelines, or recurring reminders here.")
+                    .font(.callout)
+                    .foregroundStyle(Color.taskToolSecondaryText)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(reminders) { reminder in
+                        reminderRow(reminder)
+                        if reminder.id != reminders.last?.id {
+                            Divider()
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("Quick milestone, timeline, or note…", text: $quickReminderTitle)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(addQuickReminder)
+                    .disabled(!taskStore.canEditStorage)
+
+                Toggle("Date", isOn: $quickReminderHasDate)
+                    .toggleStyle(.checkbox)
+                    .disabled(!taskStore.canEditStorage)
+
+                if quickReminderHasDate {
+                    DatePicker("", selection: $quickReminderDate, displayedComponents: .date)
+                        .labelsHidden()
+                        .disabled(!taskStore.canEditStorage)
+                }
+
+                Button("Add", action: addQuickReminder)
+                    .disabled(
+                        !taskStore.canEditStorage
+                            || quickReminderTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
+            }
+        }
+        .padding(18)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func reminderRow(_ reminder: OverviewReminder) -> some View {
+        let targetDate = reminder.date.flatMap { OverviewCalendar.date(fromDayKey: $0) }
+        let countdown = targetDate.map { reminderCountdown(for: $0) }
+
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: targetDate != nil ? "flag.fill" : "note.text")
+                .font(.body)
+                .foregroundStyle(countdown?.color ?? Color.accentColor)
+                .frame(width: 20)
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(reminder.title)
+                    .font(.body.weight(.medium))
+                if !reminder.notes.isEmpty {
+                    Text(reminder.notes)
+                        .font(.callout)
+                        .foregroundStyle(Color.taskToolSecondaryText)
+                        .lineLimit(3)
+                }
+            }
+
+            Spacer()
+
+            if let targetDate, let countdown {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(countdown.label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(countdown.color)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(countdown.color.opacity(0.14), in: Capsule())
+                    Text(targetDate.formatted(date: .abbreviated, time: .omitted))
+                        .font(.caption2)
+                        .foregroundStyle(Color.taskToolSecondaryText)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    reminderToEdit = reminder
+                } label: {
+                    Image(systemName: "pencil")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!taskStore.canEditStorage)
+                .help("Edit note / reminder")
+
+                Button {
+                    deleteReminder(reminder)
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!taskStore.canEditStorage)
+                .help("Delete note / reminder")
+            }
+            .padding(.top, 2)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func reminderCountdown(for date: Date) -> (label: String, color: Color) {
+        let calendar = OverviewCalendar.calendar()
+        let targetDay = calendar.startOfDay(for: date)
+        let days = calendar.dateComponents([.day], from: todayStart, to: targetDay).day ?? 0
+        if days < 0 {
+            let ago = -days
+            return ("\(ago) day\(ago == 1 ? "" : "s") ago", .taskToolDanger)
+        } else if days == 0 {
+            return ("Today", .taskToolDanger)
+        } else if days == 1 {
+            return ("Tomorrow", .taskToolWarning)
+        } else if days <= 7 {
+            return ("In \(days) days", .taskToolWarning)
+        } else if days <= 30 {
+            return ("In \(days) days", .taskToolInfo)
+        } else {
+            return ("In \(days) days", .taskToolSecondaryText)
+        }
+    }
+
     private var habitTracker: some View {
         let days = habitDays
 
@@ -591,9 +809,10 @@ struct OverviewView: View {
                 ContentUnavailableView(
                     "Nothing needs attention",
                     systemImage: "checkmark.circle",
-                    description: Text("No open overdue, due-soon, blocked, or in-progress tasks tagged '\(Self.attentionTag)' match this plan filter.")
+                    description: Text("No open overdue, due-soon, or high/medium priority tasks match this plan filter.")
                 )
-                .frame(minHeight: 150)
+                .frame(maxWidth: .infinity, minHeight: 150, alignment: .center)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(attentionTasks.enumerated()), id: \.element.id) { index, item in
@@ -606,6 +825,156 @@ struct OverviewView: View {
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
             }
         }
+    }
+
+    private var waitingOnTasks: [Task] {
+        let calendar = OverviewCalendar.calendar()
+        let cutoff = calendar.date(byAdding: .day, value: -max(1, stalePingDays), to: currentDate) ?? currentDate
+
+        return filteredBoardTasks
+            .filter { task in
+                guard !taskStore.isDoneTask(task) else { return false }
+                let hasWaitingOn = task.waitingOn.map { !$0.isEmpty } ?? false
+                let isStalePing = task.lastPingAt.map { $0 <= cutoff } ?? false
+                return hasWaitingOn || isStalePing
+            }
+            .sorted { lhs, rhs in
+                // Stalest follow-up first; tasks waiting with no ping yet come before recently pinged ones
+                let lhsDate = lhs.lastPingAt ?? lhs.updated
+                let rhsDate = rhs.lastPingAt ?? rhs.updated
+                if lhsDate != rhsDate { return lhsDate < rhsDate }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+    }
+
+    private var waitingOnSection: some View {
+        let items = waitingOnTasks
+        let calendar = OverviewCalendar.calendar()
+        let cutoff = calendar.date(byAdding: .day, value: -max(1, stalePingDays), to: currentDate) ?? currentDate
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Waiting On & Follow-Ups", systemImage: "hourglass")
+                    .font(.title2.bold())
+                Spacer()
+                Text("Waiting on someone or \(stalePingDays)+ days since last follow-up")
+                    .font(.caption)
+                    .foregroundStyle(Color.taskToolSecondaryText)
+            }
+
+            if items.isEmpty {
+                ContentUnavailableView(
+                    "No pending follow-ups",
+                    systemImage: "person.2.circle",
+                    description: Text("Tasks with a 'Waiting on' person or stale follow-ups appear here.")
+                )
+                .frame(maxWidth: .infinity, minHeight: 130, alignment: .center)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, task in
+                        waitingOnRow(task, staleCutoff: cutoff)
+                        if index < items.count - 1 {
+                            Divider().padding(.leading, 12)
+                        }
+                    }
+                }
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+
+    private func waitingOnRow(_ task: Task, staleCutoff: Date) -> some View {
+        let latest = task.latestFollowUp
+        let isStale = latest.map { $0.date <= staleCutoff } ?? false
+        let daysSince: Int? = latest.flatMap {
+            OverviewCalendar.calendar().dateComponents([.day], from: $0.date, to: currentDate).day
+        }
+
+        return HStack(spacing: 12) {
+            Button {
+                taskToOpen = task
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(task.title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        Text(task.plan)
+                        if let latest {
+                            Text("·")
+                            Image(systemName: latest.channel?.symbolName ?? "bell.badge")
+                                .font(.caption2)
+                            if !latest.note.isEmpty {
+                                Text(latest.note)
+                                    .lineLimit(1)
+                            } else {
+                                Text("Last ping \(latest.date.formatted(date: .abbreviated, time: .omitted))")
+                            }
+                        } else {
+                            Text("·")
+                            Text("No follow-up logged yet")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color.taskToolSecondaryText)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let waitingOn = task.waitingOn, !waitingOn.isEmpty {
+                Label(waitingOn, systemImage: "hourglass")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.indigo)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.indigo.opacity(0.14), in: Capsule())
+            }
+
+            if let daysSince {
+                let badgeColor: Color = isStale ? .taskToolWarning : .taskToolSecondaryText
+                Text(daysSince == 0 ? "Today" : "\(daysSince)d ago")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(badgeColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(badgeColor.opacity(0.12), in: Capsule())
+            }
+
+            Button {
+                followUpTaskTarget = task
+            } label: {
+                Label("Follow Up", systemImage: "bell.badge")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!taskStore.canEditStorage)
+            .popover(
+                isPresented: Binding(
+                    get: { followUpTaskTarget?.id == task.id },
+                    set: { if !$0 { followUpTaskTarget = nil } }
+                ),
+                arrowEdge: .trailing
+            ) {
+                FollowUpLogPopover(
+                    defaultPerson: task.waitingOn ?? task.stakeholders.first ?? "",
+                    availableStakeholders: taskStore.settings.availableStakeholders
+                ) { person, channel, note in
+                    do {
+                        try taskStore.recordFollowUp(for: task, person: person, channel: channel, note: note)
+                    } catch {
+                        showError("Couldn't log follow-up for '\(task.title)': \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private func metricCard<Content: View>(
@@ -628,9 +997,7 @@ struct OverviewView: View {
     private func overviewTaskRow(_ item: RankedOverviewTask) -> some View {
         let task = item.task
         let plan = taskStore.plans.first(where: { $0.name == task.plan })
-        let effectiveDueDate = task.dueDate ?? (task.isBundle
-            ? taskStore.childTasks(of: task).compactMap(\.dueDate).min()
-            : nil)
+        let effectiveDueDate = item.effectiveDueDate
 
         return HStack(spacing: 12) {
             Button {
@@ -656,12 +1023,24 @@ struct OverviewView: View {
             }
             .buttonStyle(.plain)
 
-            Text(item.urgency.title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(item.urgency.textColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(item.urgency.color.opacity(0.1), in: Capsule())
+            if let urgency = item.urgency {
+                Text(urgency.title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(urgency.textColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(urgency.color.opacity(0.1), in: Capsule())
+            }
+
+            if let priority = item.priority {
+                let priorityColor = Color.from(string: priority.colorName)
+                Label(priority.displayName, systemImage: priority.symbolName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(priorityColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(priorityColor.opacity(0.14), in: Capsule())
+            }
 
             Menu {
                 Button("Open task...") {
@@ -726,6 +1105,7 @@ struct OverviewView: View {
         guard taskStore.settings.overviewFocusDate == dateKey else {
             focusNote = ""
             selectedFocusTaskIDs = []
+            guard taskStore.canEditStorage else { return }
             updateSettings {
                 $0.overviewFocusDate = dateKey
                 $0.overviewFocusNote = ""
@@ -795,6 +1175,32 @@ struct OverviewView: View {
 
     private func deleteHabit(_ habit: Habit) {
         updateSettings { $0.habits.removeAll { $0.id == habit.id } }
+    }
+
+    private func addQuickReminder() {
+        let title = quickReminderTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        let dateKey = quickReminderHasDate ? OverviewCalendar.dayKey(for: quickReminderDate) : nil
+        let reminder = OverviewReminder(title: title, date: dateKey)
+        saveReminder(reminder)
+        quickReminderTitle = ""
+        quickReminderHasDate = false
+    }
+
+    private func saveReminder(_ reminder: OverviewReminder) {
+        updateSettings { settings in
+            if let index = settings.overviewReminders.firstIndex(where: { $0.id == reminder.id }) {
+                settings.overviewReminders[index] = reminder
+            } else {
+                settings.overviewReminders.append(reminder)
+            }
+        }
+    }
+
+    private func deleteReminder(_ reminder: OverviewReminder) {
+        updateSettings { settings in
+            settings.overviewReminders.removeAll { $0.id == reminder.id }
+        }
     }
 
     private func toggleHabit(_ habit: Habit, dayKey: String) {
@@ -899,3 +1305,89 @@ private struct OverviewDueDateSheet: View {
         }
     }
 }
+
+private struct OverviewReminderSheet: View {
+    let existing: OverviewReminder?
+    let onSave: (OverviewReminder) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var title: String
+    @State private var hasDate: Bool
+    @State private var targetDate: Date
+    @State private var notes: String
+
+    init(existing: OverviewReminder?, onSave: @escaping (OverviewReminder) -> Void) {
+        self.existing = existing
+        self.onSave = onSave
+        _title = State(initialValue: existing?.title ?? "")
+        let parsedDate = existing?.date.flatMap { OverviewCalendar.date(fromDayKey: $0) }
+        _hasDate = State(initialValue: parsedDate != nil)
+        _targetDate = State(initialValue: parsedDate ?? Date())
+        _notes = State(initialValue: existing?.notes ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(existing == nil ? "New Note / Reminder" : "Edit Note / Reminder")
+                .font(.title2.bold())
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Title")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("e.g. Q3 launch freeze, Design sign-off…", text: $title)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack {
+                Toggle("Target date", isOn: $hasDate)
+                Spacer()
+                if hasDate {
+                    DatePicker("", selection: $targetDate, displayedComponents: .date)
+                        .labelsHidden()
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Notes")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $notes)
+                    .font(.body)
+                    .frame(minHeight: 100)
+                    .padding(4)
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                    )
+            }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedTitle.isEmpty else { return }
+                    let reminder = OverviewReminder(
+                        id: existing?.id ?? UUID().uuidString,
+                        title: trimmedTitle,
+                        date: hasDate ? OverviewCalendar.dayKey(for: targetDate) : nil,
+                        notes: notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                    onSave(reminder)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+}
+

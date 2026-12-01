@@ -38,6 +38,11 @@ struct MarkdownParser {
         let priority = (metadata["priority"] as? String).flatMap { TaskPriority(rawValue: $0.lowercased()) }
         let recurrence = (metadata["recurrence"] as? String).flatMap { TaskRecurrence(rawValue: $0.lowercased()) }
         let tags = metadata["tags"] as? [String] ?? []
+        let rawWaitingOn = (metadata["waiting_on"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let waitingOn = (rawWaitingOn?.isEmpty == false) ? rawWaitingOn : nil
+        let stakeholders = (metadata["stakeholders"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         let bundledTaskIDs = (metadata["bundled_task_ids"] as? [String] ?? []).compactMap { UUID(uuidString: $0) }
         let parentBundleID = (metadata["parent_bundle_id"] as? String).flatMap { UUID(uuidString: $0) }
         let order = metadata["order"] as? Int ?? 0
@@ -66,6 +71,21 @@ struct MarkdownParser {
             return value as? Date
         }
         let pingHistory = (storedPingHistory + legacyPingHistory).sorted()
+        let followUps = (metadata["follow_ups"] as? [[String: Any]] ?? []).compactMap { entry -> FollowUpEntry? in
+            let parsedDate: Date?
+            if let dateString = entry["date"] as? String {
+                parsedDate = parsePingTimestamp(dateString)
+            } else if let dateValue = entry["date"] as? Date {
+                parsedDate = dateValue
+            } else {
+                parsedDate = nil
+            }
+            guard let date = parsedDate else { return nil }
+            let person = entry["person"] as? String
+            let channel = (entry["channel"] as? String).flatMap { FollowUpChannel(rawValue: $0.lowercased()) }
+            let note = entry["note"] as? String ?? ""
+            return FollowUpEntry(date: date, person: person, channel: channel, note: note)
+        }.sorted { $0.date < $1.date }
         
         return Task(
             id: UUID(uuidString: id) ?? UUID(),
@@ -76,10 +96,13 @@ struct MarkdownParser {
             recurrence: recurrence,
             dueDate: dueDate,
             tags: tags,
+            waitingOn: waitingOn,
+            stakeholders: stakeholders,
             created: created,
             updated: updated,
             completedAt: completedAt,
             pingHistory: pingHistory.isEmpty ? nil : pingHistory,
+            followUps: followUps,
             body: body,
             bundledTaskIDs: bundledTaskIDs,
             parentBundleID: parentBundleID,
@@ -119,6 +142,33 @@ struct MarkdownParser {
             frontmatter += "\nping_history:"
             for pingDate in pingHistory.sorted() {
                 frontmatter += "\n  - \(yamlQuote(fractionalISO8601Formatter.string(from: pingDate)))"
+            }
+        }
+
+        if !task.followUps.isEmpty {
+            frontmatter += "\nfollow_ups:"
+            for entry in task.followUps.sorted(by: { $0.date < $1.date }) {
+                frontmatter += "\n  - date: \(yamlQuote(fractionalISO8601Formatter.string(from: entry.date)))"
+                if let person = entry.person, !person.isEmpty {
+                    frontmatter += "\n    person: \(yamlQuote(person))"
+                }
+                if let channel = entry.channel {
+                    frontmatter += "\n    channel: \(channel.rawValue)"
+                }
+                if !entry.note.isEmpty {
+                    frontmatter += "\n    note: \(yamlQuote(entry.note))"
+                }
+            }
+        }
+
+        if let waitingOn = task.waitingOn, !waitingOn.isEmpty {
+            frontmatter += "\nwaiting_on: \(yamlQuote(waitingOn))"
+        }
+
+        if !task.stakeholders.isEmpty {
+            frontmatter += "\nstakeholders:"
+            for person in task.stakeholders {
+                frontmatter += "\n  - \(yamlQuote(person))"
             }
         }
         
@@ -341,6 +391,7 @@ struct MarkdownParser {
         }
         let planOrder = metadata["plan_order"] as? [String] ?? []
         let availableTags = metadata["available_tags"] as? [String] ?? []
+        let availableStakeholders = metadata["available_stakeholders"] as? [String] ?? []
         let overviewSelectedPlanNames = metadata["overview_selected_plan_names"] as? [String]
         let overviewFocusDate: String?
         if let string = metadata["overview_focus_date"] as? String {
@@ -372,15 +423,35 @@ struct MarkdownParser {
             }
             return Habit(id: id, name: name, completedDates: dates)
         }
+        let overviewReminders = (metadata["overview_reminders"] as? [[String: Any]] ?? []).compactMap { entry -> OverviewReminder? in
+            guard let title = entry["title"] as? String, !title.isEmpty else { return nil }
+            let id = entry["id"] as? String ?? UUID().uuidString
+            let dateString: String?
+            if let string = entry["date"] as? String, !string.isEmpty {
+                dateString = string
+            } else if let date = entry["date"] as? Date {
+                let formatter = DateFormatter()
+                formatter.calendar = Calendar(identifier: .gregorian)
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = "yyyy-MM-dd"
+                dateString = formatter.string(from: date)
+            } else {
+                dateString = nil
+            }
+            let notes = entry["notes"] as? String ?? ""
+            return OverviewReminder(id: id, title: title, date: dateString, notes: notes)
+        }
         
         return Settings(
             planOrder: planOrder,
             availableTags: availableTags,
+            availableStakeholders: availableStakeholders,
             overviewSelectedPlanNames: overviewSelectedPlanNames,
             overviewFocusDate: overviewFocusDate,
             overviewFocusNote: overviewFocusNote,
             overviewFocusTaskIDs: overviewFocusTaskIDs,
-            habits: habits
+            habits: habits,
+            overviewReminders: overviewReminders
         )
     }
     
@@ -396,6 +467,13 @@ struct MarkdownParser {
         
         for tag in settings.availableTags {
             yaml += "  - \(yamlQuote(tag))\n"
+        }
+
+        if !settings.availableStakeholders.isEmpty {
+            yaml += "available_stakeholders:\n"
+            for person in settings.availableStakeholders {
+                yaml += "  - \(yamlQuote(person))\n"
+            }
         }
 
         if let selectedPlanNames = settings.overviewSelectedPlanNames {
@@ -443,6 +521,29 @@ struct MarkdownParser {
                     // Quoted so Yams keeps day keys as strings instead of Date values.
                     for date in habit.completedDates.sorted() {
                         yaml += "      - \"\(date)\"\n"
+                    }
+                }
+            }
+        }
+        if !settings.overviewReminders.isEmpty {
+            yaml += "overview_reminders:\n"
+            for reminder in settings.overviewReminders {
+                yaml += "  - id: \(yamlQuote(reminder.id))\n"
+                yaml += "    title: \(yamlQuote(reminder.title))\n"
+                if let date = reminder.date, !date.isEmpty {
+                    yaml += "    date: \"\(date)\"\n"
+                }
+                if !reminder.notes.isEmpty {
+                    let normalizedNotes = reminder.notes
+                        .replacingOccurrences(of: "\r\n", with: "\n")
+                        .replacingOccurrences(of: "\r", with: "\n")
+                    if normalizedNotes.contains("\n") {
+                        yaml += "    notes: |-\n"
+                        for line in normalizedNotes.components(separatedBy: "\n") {
+                            yaml += "      \(line)\n"
+                        }
+                    } else {
+                        yaml += "    notes: \(yamlQuote(normalizedNotes))\n"
                     }
                 }
             }

@@ -8,6 +8,7 @@ import SwiftUI
 struct BoardFilterBar: View {
     @Binding var filter: TaskBoardFilter
     let availableTags: [String]
+    let availableStakeholders: [String]
     let totalCount: Int
     let filteredCount: Int
 
@@ -66,6 +67,69 @@ struct BoardFilterBar: View {
                         tint: .orange
                     ) {
                         filter.stalePingOnly.toggle()
+                    }
+
+                    FilterChip(
+                        title: "Waiting On",
+                        systemImage: "hourglass",
+                        isSelected: filter.waitingOnOnly,
+                        tint: .indigo
+                    ) {
+                        filter.waitingOnOnly.toggle()
+                    }
+
+                    if !availableStakeholders.isEmpty {
+                        Menu {
+                            Button {
+                                filter.selectedStakeholder = nil
+                            } label: {
+                                if filter.selectedStakeholder == nil {
+                                    Label("All People", systemImage: "checkmark")
+                                } else {
+                                    Text("All People")
+                                }
+                            }
+                            Divider()
+                            ForEach(availableStakeholders, id: \.self) { person in
+                                Button {
+                                    filter.selectedStakeholder = person
+                                } label: {
+                                    if filter.selectedStakeholder?.caseInsensitiveCompare(person) == .orderedSame {
+                                        Label(person, systemImage: "checkmark")
+                                    } else {
+                                        Text(person)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "person.2")
+                                    .font(.caption2)
+                                Text(filter.selectedStakeholder ?? "Person")
+                                    .font(.caption)
+                                    .fontWeight(filter.selectedStakeholder != nil ? .semibold : .regular)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                filter.selectedStakeholder != nil
+                                    ? Color.indigo.opacity(0.18)
+                                    : Color.primary.opacity(0.06)
+                            )
+                            .foregroundStyle(filter.selectedStakeholder != nil ? Color.indigo : .primary)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(
+                                        filter.selectedStakeholder != nil ? Color.indigo.opacity(0.45) : Color.clear,
+                                        lineWidth: 1
+                                    )
+                            )
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
                     }
 
                     if !availableTags.isEmpty {

@@ -42,10 +42,40 @@ struct SettingsView: View {
 struct GeneralSettingsTab: View {
     @EnvironmentObject var taskStore: TaskStore
     @State private var showingFolderPicker = false
+    @AppStorage("appAppearance") private var appearanceRawValue = AppAppearance.system.rawValue
+    @AppStorage("globalScreenshotHotkeyEnabled") private var globalScreenshotHotkeyEnabled = true
+    @AppStorage(ScreenshotQuickCaptureManager.autoCreateDefaultsKey) private var quickCaptureAutoCreate = true
+
+    private var appearanceBinding: Binding<AppAppearance> {
+        Binding(
+            get: { AppAppearance(rawValue: appearanceRawValue) ?? .system },
+            set: { newValue in
+                appearanceRawValue = newValue.rawValue
+                newValue.apply()
+            }
+        )
+    }
 
     var body: some View {
         Form {
-            Section {
+            Section("Appearance") {
+                Picker("Theme", selection: appearanceBinding) {
+                    ForEach(AppAppearance.allCases) { option in
+                        Text(option.displayName).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Section("Quick Capture") {
+                Toggle("Global screenshot shortcut (⌃⌥S)", isOn: $globalScreenshotHotkeyEnabled)
+                Toggle("Auto-create task immediately (skip popup)", isOn: $quickCaptureAutoCreate)
+                Text("Press Control+Option+S from any app to capture a screen region, auto-generate a title via OCR, and add it straight to Inbox without leaving your current app.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Storage") {
                 LabeledContent("Storage Folder") {
                     HStack {
                         Text(taskStore.storageURL?.abbreviatingWithTildeInPath ?? "Not set")
@@ -126,6 +156,7 @@ struct ShortcutsSettingsTab: View {
     var body: some View {
         Form {
             Section("Plans & Tasks") {
+                ShortcutRow(keys: ["⌃", "⌥", "S"], description: "Capture screenshot to task (Global)")
                 ShortcutRow(keys: ["⌘", "K"], description: "Open Command Palette")
                 ShortcutRow(keys: ["⌘", "N"], description: "New Task")
                 ShortcutRow(keys: ["⌘", "F"], description: "Search tasks in plan")

@@ -11,6 +11,7 @@ enum RepositorySyncEntity: Equatable {
     case plan(UUID)
     case status(planID: UUID, id: UUID)
     case habit(String)
+    case reminder(String)
     case settings
 }
 
@@ -43,6 +44,7 @@ enum RepositorySyncMerge {
                 _ = try context.index(plan.statuses) { .status(planID: plan.id, id: $0) }
             }
             _ = try context.index(snapshot.settings?.habits ?? []) { .habit($0) }
+            _ = try context.index(snapshot.settings?.overviewReminders ?? []) { .reminder($0) }
         }
         let tasks = try TaskSyncMerge.reconcile(base: base.tasks, local: local.tasks, remote: remote.tasks)
         context.conflicts += tasks.conflicts.map {
@@ -165,6 +167,7 @@ private final class RepositoryMergeContext {
         var result = local
         result.planOrder = field(base.planOrder, local.planOrder, remote.planOrder, entity: .settings, field: "planOrder")
         result.availableTags = field(base.availableTags, local.availableTags, remote.availableTags, entity: .settings, field: "availableTags")
+        result.availableStakeholders = field(base.availableStakeholders, local.availableStakeholders, remote.availableStakeholders, entity: .settings, field: "availableStakeholders")
         result.overviewSelectedPlanNames = field(
             base.overviewSelectedPlanNames, local.overviewSelectedPlanNames, remote.overviewSelectedPlanNames,
             entity: .settings, field: "overviewSelectedPlanNames"
@@ -194,6 +197,19 @@ private final class RepositoryMergeContext {
         let habitOrder = field(base.habits.map(\.id), local.habits.map(\.id), remote.habits.map(\.id), entity: .settings, field: "habitOrder")
         let positions = Dictionary(uniqueKeysWithValues: habitOrder.enumerated().map { ($0.element, $0.offset) })
         result.habits.sort { (positions[$0.id] ?? Int.max) < (positions[$1.id] ?? Int.max) }
+
+        result.overviewReminders = try records(
+            base: base.overviewReminders,
+            local: local.overviewReminders,
+            remote: remote.overviewReminders,
+            entity: { .reminder($0) }
+        ) { original, ours, theirs in
+            var reminder = ours
+            reminder.title = field(original.title, ours.title, theirs.title, entity: .reminder(reminder.id), field: "title")
+            reminder.date = field(original.date, ours.date, theirs.date, entity: .reminder(reminder.id), field: "date")
+            reminder.notes = field(original.notes, ours.notes, theirs.notes, entity: .reminder(reminder.id), field: "notes")
+            return reminder
+        }
         return result
     }
 

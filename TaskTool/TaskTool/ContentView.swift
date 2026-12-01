@@ -252,6 +252,7 @@ struct ContentView: View {
     @State private var showingDeleteError = false
 
     var body: some View {
+        VStack(spacing: 0) {
         Group {
             if taskStore.storageURL == nil {
                 VStack(spacing: 20) {
@@ -314,12 +315,14 @@ struct ContentView: View {
                                 Button("Edit...") {
                                     editingPlan = plan
                                 }
+                                .disabled(!taskStore.canEditStorage)
                                 
                                 Divider()
                                 
                                 Button("Delete", role: .destructive) {
                                     planToDelete = plan
                                 }
+                                .disabled(!taskStore.canEditStorage)
                             }
                         }
                         .onMove { from, to in
@@ -354,6 +357,7 @@ struct ContentView: View {
                                 .foregroundColor(.accentColor)
                         }
                         .buttonStyle(.plain)
+                        .disabled(!taskStore.canEditStorage)
                     }
                 }
                 .id(taskStore.plans.map { "\($0.order)" }.joined(separator: ","))
@@ -465,7 +469,6 @@ struct ContentView: View {
             }
             }
         }
-        .disabled(!taskStore.canEditStorage)
         .overlay {
             if showingCommandPalette && taskStore.storageURL != nil {
                 CommandPaletteView(
@@ -521,23 +524,11 @@ struct ContentView: View {
             .animation(.easeInOut(duration: 0.2), value: taskStore.pendingUndo?.id)
             .animation(.easeInOut(duration: 0.2), value: taskStore.outlookCaptureNotice?.id)
         }
-        .safeAreaInset(edge: .bottom) {
-            if taskStore.gitRemoteURL != nil || taskStore.isSyncing {
-                HStack {
-                    if taskStore.isSyncing { ProgressView().controlSize(.small) }
-                    Text(taskStore.gitSyncMessage)
-                        .font(.caption)
-                        .lineLimit(2)
-                    Spacer()
-                    Button("Sync Now") {
-                        _Concurrency.Task { await taskStore.syncGit() }
-                    }
-                    .disabled(taskStore.gitRemoteURL == nil || !taskStore.canEditStorage)
-                    SettingsLink { Text("Settings") }
-                }
-                .padding(8)
-                .background(.bar)
-            }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        if taskStore.gitRemoteURL != nil || taskStore.isSyncing {
+            GitSyncStatusBar()
+        }
         }
     }
     
@@ -565,7 +556,7 @@ struct ContentView: View {
     }
     
     private func handleTaskDropOnPlan(providers: [NSItemProvider], targetPlan: Plan) -> Bool {
-        guard let provider = providers.first else { return false }
+        guard taskStore.canEditStorage, let provider = providers.first else { return false }
         
         provider.loadItem(forTypeIdentifier: "public.text", options: nil) { item, error in
             guard let data = item as? Data,
@@ -764,6 +755,22 @@ struct PlanDetailView: View {
         return taskStore.plans.filter { $0.id != plan.id }
     }
     
+    var availablePlanStakeholders: [String] {
+        var seen: [String: String] = [:]
+        for person in taskStore.settings.availableStakeholders {
+            seen[person.lowercased()] = person
+        }
+        for task in planTasks {
+            if let waitingOn = task.waitingOn, !waitingOn.isEmpty {
+                seen[waitingOn.lowercased()] = seen[waitingOn.lowercased()] ?? waitingOn
+            }
+            for person in task.stakeholders where !person.isEmpty {
+                seen[person.lowercased()] = seen[person.lowercased()] ?? person
+            }
+        }
+        return seen.values.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
     var body: some View {
         if let plan = plan {
             // `.searchable`/`.searchFocused`/`.toolbar`/`.sheet` are attached to this stable
@@ -778,6 +785,7 @@ struct PlanDetailView: View {
                     BoardFilterBar(
                         filter: $filter,
                         availableTags: availablePlanTags,
+                        availableStakeholders: availablePlanStakeholders,
                         totalCount: planTasks.count,
                         filteredCount: filteredPlanTasks.count
                     )
@@ -898,17 +906,19 @@ struct PlanDetailView: View {
                         Label("New Task", systemImage: "plus")
                     }
                     .keyboardShortcut("n", modifiers: .command)
+                    .disabled(!taskStore.canEditStorage)
                 }
                 ToolbarItem(placement: .automatic) {
                     Button(action: { showingEditStatuses = true }) {
                         Label("Edit Statuses", systemImage: "square.grid.3x1.fill.below.line.grid.1x2")
                     }
+                    .disabled(!taskStore.canEditStorage)
                 }
                 ToolbarItem(placement: .automatic) {
                     Button(action: { showingArchiveConfirmation = true }) {
                         Label("Archive Done", systemImage: "archivebox")
                     }
-                    .disabled(doneTasks.isEmpty)
+                    .disabled(doneTasks.isEmpty || !taskStore.canEditStorage)
                 }
             }
             .sheet(isPresented: $showingNewTask) {
@@ -1509,12 +1519,32 @@ struct TaskCard: View {
                 .foregroundColor(dueDateColor)
             }
 
-            if let lastPingAt = task.lastPingAt {
+            if let waitingOn = task.waitingOn, !waitingOn.isEmpty {
                 HStack(spacing: 4) {
-                    Image(systemName: "bell.badge")
+                    Image(systemName: "hourglass")
                         .font(.caption2)
-                    Text("Ping: \(lastPingAt.formatted(date: .abbreviated, time: .shortened))")
+                    Text("Waiting on: \(waitingOn)")
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.indigo)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.indigo.opacity(0.12), in: Capsule())
+            }
+
+            if let latest = task.latestFollowUp {
+                HStack(spacing: 4) {
+                    Image(systemName: latest.channel?.symbolName ?? "bell.badge")
                         .font(.caption2)
+                    if let person = latest.person, !person.isEmpty {
+                        Text("\(person) · \(latest.date.formatted(date: .abbreviated, time: .omitted))")
+                            .font(.caption2)
+                            .lineLimit(1)
+                    } else {
+                        Text("Ping: \(latest.date.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption2)
+                    }
                 }
                 .foregroundColor(.taskToolSecondaryText)
             }
@@ -2688,6 +2718,8 @@ struct TaskDetailView: View {
     @State private var errorMessage = ""
     @State private var taskIDCopied = false
     @State private var pingRecorded = false
+    @State private var showingFollowUpPopover = false
+    @State private var waitingOnInput: String
     @State private var hasDueDate: Bool
     @State private var subtasks: [SubTask]
     @State private var bodyNotes: String
@@ -2715,6 +2747,7 @@ struct TaskDetailView: View {
     init(task: Task) {
         self.task = task
         _editedTask = State(initialValue: task)
+        _waitingOnInput = State(initialValue: task.waitingOn ?? "")
         _hasDueDate = State(initialValue: task.dueDate != nil)
         let parsed = Self.parseBody(task.body)
         _subtasks = State(initialValue: parsed.subtasks)
@@ -2757,29 +2790,68 @@ struct TaskDetailView: View {
                 
                 Spacer()
 
-                Button(action: recordPing) {
+                Button {
+                    showingFollowUpPopover = true
+                } label: {
                     Label(
-                        pingRecorded ? "Recorded" : "Ping",
+                        pingRecorded ? "Logged" : "Log Follow-Up",
                         systemImage: pingRecorded ? "checkmark" : "bell.badge"
                     )
                 }
                 .buttonStyle(.bordered)
-                .help("Record when you sent a reminder. The latest timestamp appears on the task card; no message is sent.")
+                .disabled(!taskStore.canEditStorage)
+                .help("Log a stakeholder follow-up (person, channel, note) or quick ping.")
+                .popover(isPresented: $showingFollowUpPopover, arrowEdge: .bottom) {
+                    FollowUpLogPopover(
+                        defaultPerson: editedTask.waitingOn ?? editedTask.stakeholders.first ?? "",
+                        availableStakeholders: taskStore.settings.availableStakeholders
+                    ) { person, channel, note in
+                        logFollowUp(person: person, channel: channel, note: note)
+                    }
+                }
                 
                 // Explicit close button mirroring the "Save" footer button (same
                 // `saveAndClose()` action, same Cmd+S shortcut) so users can quickly
                 // close a task from the top-right without scrolling to the footer.
-                Button(action: { saveAndClose() }) {
+                // When storage is temporarily read-only (e.g. during sync), simply dismiss.
+                Button(action: {
+                    if taskStore.canEditStorage {
+                        saveAndClose()
+                    } else {
+                        dismiss()
+                    }
+                }) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title2)
                         .foregroundColor(.secondary)
                 }
                 .buttonStyle(.plain)
-                .disabled(editedTask.title.isEmpty)
-                .help("Save and close")
+                .disabled(taskStore.canEditStorage && editedTask.title.isEmpty)
+                .help(taskStore.canEditStorage ? "Save and close" : "Close")
             }
             .padding()
             .background(Color(nsColor: .controlBackgroundColor))
+
+            if !taskStore.canEditStorage {
+                HStack(spacing: 8) {
+                    if taskStore.isSyncing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
+                    }
+                    Text(taskStore.isSyncing
+                         ? "Syncing in progress — viewing read-only until sync finishes."
+                         : "Storage is currently read-only. You can read this task, but saving is disabled.")
+                        .font(.caption)
+                    Spacer()
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.08))
+            }
             
             Divider()
             
@@ -2810,23 +2882,90 @@ struct TaskDetailView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Ping History")
-                            .font(.headline)
+                        HStack {
+                            Text("Follow-Up Log")
+                                .font(.headline)
+                            Spacer()
+                            Button {
+                                showingFollowUpPopover = true
+                            } label: {
+                                Label("Add", systemImage: "plus")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!taskStore.canEditStorage)
+                        }
 
-                        let pingHistory = (editedTask.pingHistory ?? []).sorted(by: >)
-                        if pingHistory.isEmpty {
-                            Text("No reminders recorded yet.")
+                        let structuredEntries = editedTask.followUps.sorted { $0.date > $1.date }
+                        let legacyDates = (editedTask.pingHistory ?? []).sorted(by: >)
+                        if structuredEntries.isEmpty && legacyDates.isEmpty {
+                            Text("No follow-ups recorded yet.")
                                 .font(.caption)
                                 .foregroundStyle(Color.taskToolSecondaryText)
                         } else {
-                            ForEach(Array(pingHistory.enumerated()), id: \.offset) { _, pingDate in
-                                HStack(spacing: 6) {
-                                    Image(systemName: "bell.badge")
-                                        .font(.caption2)
-                                    Text(pingDate.formatted(date: .abbreviated, time: .shortened))
-                                        .font(.system(.caption, design: .monospaced))
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(structuredEntries) { entry in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Image(systemName: entry.channel?.symbolName ?? "bell.badge")
+                                            .font(.caption)
+                                            .foregroundStyle(Color.accentColor)
+                                            .frame(width: 14)
+                                            .padding(.top, 2)
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(entry.date.formatted(date: .abbreviated, time: .shortened))
+                                                    .font(.system(.caption, design: .monospaced))
+                                                    .foregroundStyle(Color.taskToolSecondaryText)
+                                                if let person = entry.person, !person.isEmpty {
+                                                    Text(person)
+                                                        .font(.caption.weight(.semibold))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 1)
+                                                        .background(Color.indigo.opacity(0.14), in: Capsule())
+                                                        .foregroundStyle(Color.indigo)
+                                                }
+                                                if let channel = entry.channel {
+                                                    Text(channel.displayName)
+                                                        .font(.caption2)
+                                                        .foregroundStyle(Color.taskToolSecondaryText)
+                                                }
+                                            }
+                                            if !entry.note.isEmpty {
+                                                Text(entry.note)
+                                                    .font(.callout)
+                                                    .foregroundStyle(.primary)
+                                            }
+                                        }
+
+                                        Spacer()
+
+                                        if taskStore.canEditStorage {
+                                            Button {
+                                                editedTask.followUps.removeAll { $0.id == entry.id }
+                                            } label: {
+                                                Image(systemName: "trash")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help("Remove follow-up entry")
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
                                 }
-                                .foregroundStyle(Color.taskToolSecondaryText)
+
+                                ForEach(Array(legacyDates.enumerated()), id: \.offset) { _, pingDate in
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "bell.badge")
+                                            .font(.caption2)
+                                            .frame(width: 14)
+                                        Text(pingDate.formatted(date: .abbreviated, time: .shortened))
+                                            .font(.system(.caption, design: .monospaced))
+                                    }
+                                    .foregroundStyle(Color.taskToolSecondaryText)
+                                }
                             }
                         }
                     }
@@ -2925,6 +3064,57 @@ struct TaskDetailView: View {
                             .font(.headline)
 
                         TagInputView(tags: $editedTask.tags)
+                    }
+
+                    // Stakeholders & Waiting On
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Stakeholders")
+                            .font(.headline)
+
+                        HStack(spacing: 8) {
+                            Image(systemName: "hourglass")
+                                .foregroundStyle(Color.indigo)
+                            Text("Waiting on")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            TextField("Person or team…", text: $waitingOnInput)
+                                .textFieldStyle(.roundedBorder)
+                                .onChange(of: waitingOnInput) { _, newValue in
+                                    let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    editedTask.waitingOn = trimmed.isEmpty ? nil : trimmed
+                                }
+
+                            if !taskStore.settings.availableStakeholders.isEmpty {
+                                Menu {
+                                    ForEach(taskStore.settings.availableStakeholders, id: \.self) { person in
+                                        Button(person) {
+                                            waitingOnInput = person
+                                            editedTask.waitingOn = person
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: "person.crop.circle")
+                                }
+                                .menuStyle(.borderlessButton)
+                                .fixedSize()
+                                .help("Pick from known stakeholders")
+                            }
+
+                            if !waitingOnInput.isEmpty {
+                                Button {
+                                    waitingOnInput = ""
+                                    editedTask.waitingOn = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Clear waiting on")
+                            }
+                        }
+                        .submitScope()
+
+                        StakeholderInputView(stakeholders: $editedTask.stakeholders)
                     }
                     
                     // Priority & Recurrence
@@ -3105,6 +3295,7 @@ struct TaskDetailView: View {
                     }
                 }
                 .foregroundStyle(.red)
+                .disabled(!taskStore.canEditStorage)
                 
                 if showError {
                     Text(errorMessage)
@@ -3114,7 +3305,7 @@ struct TaskDetailView: View {
                 
                 DialogFooterButtons(
                     confirmTitle: "Save",
-                    confirmDisabled: editedTask.title.isEmpty,
+                    confirmDisabled: editedTask.title.isEmpty || !taskStore.canEditStorage,
                     confirmShortcut: KeyboardShortcut("s", modifiers: [.command]),
                     onCancel: { dismiss() },
                     onConfirm: { saveAndClose() }
@@ -3125,7 +3316,7 @@ struct TaskDetailView: View {
         }
         .frame(width: 640, height: 700)
         .onSubmit {
-            if !editedTask.title.isEmpty {
+            if taskStore.canEditStorage && !editedTask.title.isEmpty {
                 saveAndClose()
             }
         }
@@ -3140,10 +3331,17 @@ struct TaskDetailView: View {
         }
     }
 
-    private func recordPing() {
+    private func logFollowUp(person: String?, channel: FollowUpChannel?, note: String) {
         rebuildBody()
+        let trimmedWaiting = waitingOnInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        editedTask.waitingOn = trimmedWaiting.isEmpty ? nil : trimmedWaiting
         do {
-            let updatedTask = try taskStore.recordPing(for: editedTask)
+            let updatedTask = try taskStore.recordFollowUp(
+                for: editedTask,
+                person: person,
+                channel: channel,
+                note: note
+            )
             editedTask = updatedTask
             errorMessage = ""
             showError = false
@@ -3152,7 +3350,7 @@ struct TaskDetailView: View {
                 pingRecorded = false
             }
         } catch {
-            errorMessage = "Failed to record ping: \(error.localizedDescription)"
+            errorMessage = "Failed to log follow-up: \(error.localizedDescription)"
             showError = true
         }
     }
@@ -3432,22 +3630,36 @@ struct TagInputView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if !tags.isEmpty {
-                FlowLayoutHStack {
+                FlowLayoutHStack(spacing: 6) {
                     ForEach(tags, id: \.self) { tag in
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "tag.fill")
+                                .font(.caption2)
+                                .foregroundStyle(Color.accentColor)
                             Text(tag)
-                            Button(action: { tags.removeAll { $0 == tag } }) {
+                                .font(.callout)
+                                .fontWeight(.medium)
+                            Button(action: {
+                                withAnimation(.taskToolQuickFeedback) {
+                                    tags.removeAll { $0 == tag }
+                                }
+                            }) {
                                 Image(systemName: "xmark.circle.fill")
-                                    .foregroundColor(.secondary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
+                            .help("Remove tag \"\(tag)\"")
                         }
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Color.accentColor.opacity(0.2))
-                        .cornerRadius(4)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
+                        )
                     }
                 }
             }
@@ -3464,20 +3676,17 @@ struct TagInputView: View {
             .submitScope()
 
             if !availableTagsNotOnTask.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Existing tags")
                         .font(.caption)
                         .foregroundStyle(Color.taskToolSecondaryText)
-                    FlowLayoutHStack {
+                    FlowLayoutHStack(spacing: 6) {
                         ForEach(availableTagsNotOnTask, id: \.self) { tag in
-                            Button(action: { addTag(tag) }) {
-                                Text(tag)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color(nsColor: .controlColor))
-                                    .cornerRadius(4)
+                            ExistingTagChip(tag: tag) {
+                                withAnimation(.taskToolQuickFeedback) {
+                                    addTag(tag)
+                                }
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -3493,6 +3702,41 @@ struct TagInputView: View {
         }
         tags.append(trimmed)
         input = ""
+    }
+}
+
+private struct ExistingTagChip: View {
+    let tag: String
+    let onAdd: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onAdd) {
+            HStack(spacing: 4) {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isHovered ? Color.accentColor : .secondary)
+                Text(tag)
+                    .font(.callout)
+                    .foregroundStyle(isHovered ? Color.accentColor : .primary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(isHovered ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
+            )
+            .overlay(
+                Capsule()
+                    .stroke(
+                        isHovered ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.15),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Add tag \"\(tag)\"")
     }
 }
 
@@ -3536,6 +3780,178 @@ struct FlowLayoutHStack: Layout {
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
+    }
+}
+
+/// A stakeholder chip picker mirroring `TagInputView`, backed by `TaskStore.settings.availableStakeholders`.
+struct StakeholderInputView: View {
+    @Binding var stakeholders: [String]
+    @EnvironmentObject var taskStore: TaskStore
+    @State private var input = ""
+
+    private var availableStakeholdersNotOnTask: [String] {
+        taskStore.settings.availableStakeholders
+            .filter { available in !stakeholders.contains { $0.lowercased() == available.lowercased() } }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !stakeholders.isEmpty {
+                FlowLayoutHStack(spacing: 6) {
+                    ForEach(stakeholders, id: \.self) { person in
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.fill")
+                                .font(.caption2)
+                                .foregroundStyle(Color.indigo)
+                            Text(person)
+                                .font(.callout)
+                                .fontWeight(.medium)
+                            Button(action: {
+                                withAnimation(.taskToolQuickFeedback) {
+                                    stakeholders.removeAll { $0 == person }
+                                }
+                            }) {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove stakeholder \"\(person)\"")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.indigo.opacity(0.14), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.indigo.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+                }
+            }
+
+            HStack {
+                TextField("Add stakeholder", text: $input)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { addStakeholder(input) }
+                Button("Add") { addStakeholder(input) }
+                    .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .submitScope()
+
+            if !availableStakeholdersNotOnTask.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Known stakeholders")
+                        .font(.caption)
+                        .foregroundStyle(Color.taskToolSecondaryText)
+                    FlowLayoutHStack(spacing: 6) {
+                        ForEach(availableStakeholdersNotOnTask, id: \.self) { person in
+                            ExistingTagChip(tag: person) {
+                                withAnimation(.taskToolQuickFeedback) {
+                                    addStakeholder(person)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func addStakeholder(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !stakeholders.contains(where: { $0.lowercased() == trimmed.lowercased() }) {
+            stakeholders.append(trimmed)
+        }
+        input = ""
+    }
+}
+
+/// Compact popover for logging a structured stakeholder follow-up (person, channel, note).
+struct FollowUpLogPopover: View {
+    let availableStakeholders: [String]
+    let onLog: (String?, FollowUpChannel?, String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var person: String
+    @State private var channel: FollowUpChannel = .teams
+    @State private var note: String = ""
+
+    init(
+        defaultPerson: String = "",
+        availableStakeholders: [String],
+        onLog: @escaping (String?, FollowUpChannel?, String) -> Void
+    ) {
+        self.availableStakeholders = availableStakeholders
+        self.onLog = onLog
+        _person = State(initialValue: defaultPerson)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Log Follow-Up")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Person")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    TextField("Who did you follow up with?", text: $person)
+                        .textFieldStyle(.roundedBorder)
+                    if !availableStakeholders.isEmpty {
+                        Menu {
+                            ForEach(availableStakeholders, id: \.self) { name in
+                                Button(name) { person = name }
+                            }
+                        } label: {
+                            Image(systemName: "person.crop.circle")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Channel")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Channel", selection: $channel) {
+                    ForEach(FollowUpChannel.allCases, id: \.self) { ch in
+                        Label(ch.displayName, systemImage: ch.symbolName).tag(ch)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Note (optional)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("e.g. Asked for sign-off before Friday", text: $note)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(commit)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Log") { commit() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 320)
+    }
+
+    private func commit() {
+        let trimmedPerson = person.trimmingCharacters(in: .whitespacesAndNewlines)
+        onLog(trimmedPerson.isEmpty ? nil : trimmedPerson, channel, note)
+        dismiss()
     }
 }
 

@@ -3,10 +3,15 @@ import Foundation
 /// Foreground-only scheduling; stores remain responsible for serializing file access.
 @MainActor
 public final class AutoSyncScheduler {
+    public static let defaultEditDebounceInterval: TimeInterval = 60
+    public static let defaultPollInterval: TimeInterval = 900
+
     private let canSync: () -> Bool
     private let sync: () async -> Void
     private let now: () -> Date
     private let runsTimer: Bool
+    private let editDebounceInterval: TimeInterval
+    private let pollInterval: TimeInterval
     private var timer: _Concurrency.Task<Void, Never>?
     private var isActive = false
     public private(set) var isPaused = false
@@ -14,13 +19,34 @@ public final class AutoSyncScheduler {
     private var editDeadline: Date?
     private var nextPoll: Date?
 
-    public convenience init(canSync: @escaping () -> Bool, sync: @escaping () async -> Void) {
-        self.init(now: Date.init, runsTimer: true, canSync: canSync, sync: sync)
+    public convenience init(
+        editDebounceInterval: TimeInterval = defaultEditDebounceInterval,
+        pollInterval: TimeInterval = defaultPollInterval,
+        canSync: @escaping () -> Bool,
+        sync: @escaping () async -> Void
+    ) {
+        self.init(
+            now: Date.init,
+            runsTimer: true,
+            editDebounceInterval: editDebounceInterval,
+            pollInterval: pollInterval,
+            canSync: canSync,
+            sync: sync
+        )
     }
 
-    init(now: @escaping () -> Date, runsTimer: Bool, canSync: @escaping () -> Bool, sync: @escaping () async -> Void) {
+    init(
+        now: @escaping () -> Date,
+        runsTimer: Bool,
+        editDebounceInterval: TimeInterval = defaultEditDebounceInterval,
+        pollInterval: TimeInterval = defaultPollInterval,
+        canSync: @escaping () -> Bool,
+        sync: @escaping () async -> Void
+    ) {
         self.now = now
         self.runsTimer = runsTimer
+        self.editDebounceInterval = editDebounceInterval
+        self.pollInterval = pollInterval
         self.canSync = canSync
         self.sync = sync
     }
@@ -50,12 +76,12 @@ public final class AutoSyncScheduler {
     }
 
     public func recordEdit() {
-        editDeadline = now().addingTimeInterval(5)
+        editDeadline = now().addingTimeInterval(editDebounceInterval)
     }
 
     public func recordSyncAttempt() {
         editDeadline = nil
-        nextPoll = now().addingTimeInterval(300)
+        nextPoll = now().addingTimeInterval(pollInterval)
     }
 
     public func setPaused(_ paused: Bool) {

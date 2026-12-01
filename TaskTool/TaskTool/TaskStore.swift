@@ -84,6 +84,14 @@ enum TaskStoreError: LocalizedError {
     }
 }
 
+enum GitSyncVisualState: Equatable {
+    case syncing
+    case attention
+    case pendingChanges
+    case synced
+    case idle
+}
+
 @MainActor
 class TaskStore: ObservableObject {
     @Published var plans: [Plan] = []
@@ -99,6 +107,19 @@ class TaskStore: ObservableObject {
     @Published private(set) var gitSyncConflicts: [String] = []
     @Published private(set) var needsGitRecovery = false
     @Published private(set) var gitStorageUnavailable = false
+    @Published private(set) var lastSyncedAt: Date?
+    @Published private(set) var hasPendingLocalChanges = false
+    @Published private(set) var lastGitSyncFailed = false
+
+    var gitSyncVisualState: GitSyncVisualState {
+        if isSyncing { return .syncing }
+        if needsGitRecovery || gitStorageUnavailable || !gitSyncConflicts.isEmpty || lastGitSyncFailed {
+            return .attention
+        }
+        if hasPendingLocalChanges { return .pendingChanges }
+        if lastSyncedAt != nil { return .synced }
+        return .idle
+    }
 
     var canEditStorage: Bool { !isSyncing && !needsGitRecovery && !gitStorageUnavailable }
     var hasExternalGitCheckout: Bool { defaults.data(forKey: "gitSyncCheckoutBookmark") != nil }
@@ -254,6 +275,9 @@ class TaskStore: ObservableObject {
             storageURL = directory
             gitRemoteURL = remote
             gitStorageUnavailable = false
+            lastSyncedAt = Date()
+            hasPendingLocalChanges = false
+            lastGitSyncFailed = false
             autoSync.setPaused(false)
             autoSync.requestSync()
             gitSyncMessage = "Connected. Automatic sync is enabled while the app is active."
@@ -355,6 +379,9 @@ class TaskStore: ObservableObject {
         do {
             try await gitClient.sync()
             autoSync.setPaused(false)
+            lastSyncedAt = Date()
+            hasPendingLocalChanges = false
+            lastGitSyncFailed = false
             gitSyncMessage = "Synced successfully."
         } catch {
             showGitFailure(error)
@@ -402,6 +429,9 @@ class TaskStore: ObservableObject {
             gitRemoteURL = nil
             needsGitRecovery = false
             gitStorageUnavailable = false
+            lastSyncedAt = nil
+            hasPendingLocalChanges = false
+            lastGitSyncFailed = false
             autoSync.setPaused(false)
             autoSync.recordSyncAttempt()
             storageURL = nil
@@ -418,6 +448,7 @@ class TaskStore: ObservableObject {
 
     private func beginGitOperation(_ message: String) {
         isSyncing = true
+        lastGitSyncFailed = false
         gitSyncMessage = message
         gitSyncConflicts = []
         dismissPendingUndo()
@@ -436,6 +467,7 @@ class TaskStore: ObservableObject {
     }
 
     private func showGitFailure(_ error: Error) {
+        lastGitSyncFailed = true
         if let error = error as? TaskStoreError {
             gitSyncMessage = error.localizedDescription
         } else if let failure = error as? GitSyncFailure {
@@ -653,7 +685,10 @@ class TaskStore: ObservableObject {
     /// Suppresses file-watcher reloads for 2.5 s — long enough for OneDrive to finish syncing.
     /// Each call cancels the previous timer, so consecutive saves extend the window correctly.
     private func markSaving() {
-        if !isLoadingData && gitRemoteURL != nil { autoSync.recordEdit() }
+        if !isLoadingData && gitRemoteURL != nil {
+            hasPendingLocalChanges = true
+            autoSync.recordEdit()
+        }
         isSaving = true
         // Cancel any reload that was queued before this write started.
         reloadDebounceWork?.cancel()
@@ -1001,6 +1036,7 @@ class TaskStore: ObservableObject {
         debugLog("✅ Task added to tasks array. Total tasks: \(tasks.count)")
 
         try? registerTags(taskToCreate.tags)
+        try? registerStakeholders(stakeholderNames(in: taskToCreate))
     }
 
     func updateTask(_ task: Task) throws {
@@ -1060,6 +1096,7 @@ class TaskStore: ObservableObject {
         tasks[index] = updatedTask
 
         try? registerTags(updatedTask.tags)
+        try? registerStakeholders(stakeholderNames(in: updatedTask))
 
         if transitionedToDone, let recurrence = updatedTask.recurrence {
             spawnNextRecurringTaskIfNeeded(from: updatedTask, recurrence: recurrence)
@@ -1095,6 +1132,7 @@ class TaskStore: ObservableObject {
             recurrence: recurrence,
             dueDate: nextDue,
             tags: completedTask.tags,
+            stakeholders: completedTask.stakeholders,
             body: resetBody
         )
         try? createTask(nextTask)
@@ -1130,6 +1168,61 @@ class TaskStore: ObservableObject {
             throw TaskStoreError.taskNotFound(task.id)
         }
         return savedTask
+    }
+
+    @discardableResult
+    func recordFollowUp(
+        for task: Task,
+        person: String? = nil,
+        channel: FollowUpChannel? = nil,
+        note: String = "",
+        at date: Date = Date()
+    ) throws -> Task {
+        guard storageURL != nil else { throw TaskStoreError.storageUnavailable }
+        guard tasks.contains(where: { $0.id == task.id }) else {
+            throw TaskStoreError.taskNotFound(task.id)
+        }
+
+        var updatedTask = task
+        let entry = FollowUpEntry(date: date, person: person, channel: channel, note: note)
+        updatedTask.followUps = (updatedTask.followUps + [entry]).sorted { $0.date < $1.date }
+        try updateTask(updatedTask)
+
+        guard let savedTask = tasks.first(where: { $0.id == task.id }) else {
+            throw TaskStoreError.taskNotFound(task.id)
+        }
+        return savedTask
+    }
+
+    private func stakeholderNames(in task: Task) -> [String] {
+        var names = task.stakeholders
+        if let waitingOn = task.waitingOn, !waitingOn.isEmpty {
+            names.append(waitingOn)
+        }
+        names.append(contentsOf: task.followUps.compactMap(\.person))
+        return names
+    }
+
+    /// Adds any stakeholder names not already in `settings.availableStakeholders` (case-insensitive).
+    func registerStakeholders(_ names: [String]) throws {
+        try requireWritableStorage()
+        let existingLowercased = Set(settings.availableStakeholders.map { $0.lowercased() })
+        var seen = existingLowercased
+        var newNames: [String] = []
+        for raw in names {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if !seen.contains(key) {
+                seen.insert(key)
+                newNames.append(trimmed)
+            }
+        }
+        guard !newNames.isEmpty else { return }
+
+        settings.availableStakeholders.append(contentsOf: newNames)
+        settings.availableStakeholders.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        try saveSettings()
     }
 
     func isDoneTask(_ task: Task) -> Bool {

@@ -115,4 +115,47 @@ final class TaskSyncMergeTests: XCTestCase {
         XCTAssertFalse(result.canApply)
         XCTAssertEqual(result.conflicts.first?.field, "concurrentCreation")
     }
+
+    func testGitSyncFilesDecodeAcceptsNewTaskAndSettingsFields() throws {
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        let plan = Plan(name: "Current Focus")
+        let task = Task(
+            title: "CDS Views",
+            plan: "Current Focus",
+            status: "To Do",
+            priority: .high,
+            recurrence: .weekly,
+            tags: ["sap"],
+            waitingOn: "Melwyn",
+            stakeholders: ["Melwyn", "Alex"],
+            created: now,
+            updated: now,
+            followUps: [
+                FollowUpEntry(date: now, person: "Melwyn", channel: .teams, note: "Followed up on CDS views")
+            ]
+        )
+        var settings = Settings(
+            planOrder: ["Current Focus"],
+            availableTags: ["sap"],
+            availableStakeholders: ["Alex", "Melwyn"]
+        )
+        settings.overviewReminders = [
+            OverviewReminder(id: "rem-1", title: "Cutover", date: "2026-12-15", notes: "Sign-off needed")
+        ]
+
+        let files: [String: GitSyncFile] = [
+            "settings.yaml": GitSyncFile(data: Data(MarkdownParser.serializeSettings(settings).utf8)),
+            "Current Focus/plan.yaml": GitSyncFile(data: Data(MarkdownParser.serializePlan(plan).utf8)),
+            "Current Focus/cds-views.md": GitSyncFile(data: Data(MarkdownParser.serializeTask(task).utf8))
+        ]
+
+        let (snapshot, managed) = try GitSyncFiles.decode(files)
+        XCTAssertEqual(managed.count, 3)
+        XCTAssertEqual(snapshot.tasks.count, 1)
+        XCTAssertEqual(snapshot.tasks[0].task.priority, .high)
+        XCTAssertEqual(snapshot.tasks[0].task.waitingOn, "Melwyn")
+        XCTAssertEqual(snapshot.tasks[0].task.followUps.count, 1)
+        XCTAssertEqual(snapshot.settings?.availableStakeholders, ["Alex", "Melwyn"])
+        XCTAssertEqual(snapshot.settings?.overviewReminders.count, 1)
+    }
 }

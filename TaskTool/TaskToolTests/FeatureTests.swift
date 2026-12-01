@@ -229,4 +229,152 @@ final class FeatureTests: XCTestCase {
         XCTAssertTrue(specs.contains(where: { $0.identifier == "tasktool.due.\(activeTask.id.uuidString)" && $0.title == "Due Today: Ship release" }))
         XCTAssertTrue(specs.contains(where: { $0.identifier == "tasktool.ping.\(activeTask.id.uuidString)" && $0.title == "Follow-up Reminder: Ship release" }))
     }
+
+    // MARK: - Overview Notes & Reminders
+
+    func testOverviewRemindersRoundTripInSettingsYAML() throws {
+        var settings = Settings()
+        settings.overviewReminders = [
+            OverviewReminder(
+                id: "rem-1",
+                title: "Q3 Launch Freeze",
+                date: "2026-09-15",
+                notes: "All migrations merged\nQA sign-off required"
+            ),
+            OverviewReminder(
+                id: "rem-2",
+                title: "Sync cadence: Tuesdays",
+                date: nil,
+                notes: ""
+            )
+        ]
+
+        let yaml = MarkdownParser.serializeSettings(settings)
+        let parsed = try MarkdownParser.parseSettings(from: yaml)
+
+        XCTAssertEqual(parsed.overviewReminders.count, 2)
+        XCTAssertEqual(parsed.overviewReminders[0], settings.overviewReminders[0])
+        XCTAssertEqual(parsed.overviewReminders[1], settings.overviewReminders[1])
+    }
+
+    // MARK: - Stakeholders & Structured Follow-Ups
+
+    func testStakeholdersAndFollowUpsRoundTripInMarkdownAndSettings() throws {
+        let pingDate = Date(timeIntervalSince1970: 1_795_500_000)
+        let followUpDate = Date(timeIntervalSince1970: 1_795_600_000)
+        let task = Task(
+            title: "Finalize vendor contract",
+            plan: "Work",
+            status: "In Progress",
+            waitingOn: "Sarah",
+            stakeholders: ["Sarah", "Alex"],
+            pingHistory: [pingDate],
+            followUps: [
+                FollowUpEntry(
+                    date: followUpDate,
+                    person: "Sarah",
+                    channel: .teams,
+                    note: "Asked for legal sign-off: target Friday"
+                )
+            ]
+        )
+
+        let markdown = MarkdownParser.serializeTask(task)
+        let parsed = try MarkdownParser.parseTask(from: markdown, plan: "Work")
+
+        XCTAssertEqual(parsed.waitingOn, "Sarah")
+        XCTAssertEqual(parsed.stakeholders, ["Sarah", "Alex"])
+        XCTAssertEqual(parsed.followUps.count, 1)
+        XCTAssertEqual(parsed.followUps[0].person, "Sarah")
+        XCTAssertEqual(parsed.followUps[0].channel, .teams)
+        XCTAssertEqual(parsed.followUps[0].note, "Asked for legal sign-off: target Friday")
+        XCTAssertEqual(parsed.lastPingAt, followUpDate)
+        XCTAssertEqual(parsed.latestFollowUp?.person, "Sarah")
+
+        var settings = Settings()
+        settings.availableStakeholders = ["Alex", "Sarah"]
+        let settingsYAML = MarkdownParser.serializeSettings(settings)
+        let parsedSettings = try MarkdownParser.parseSettings(from: settingsYAML)
+        XCTAssertEqual(parsedSettings.availableStakeholders, ["Alex", "Sarah"])
+    }
+
+    func testBoardFilterMatchesWaitingOnAndStakeholder() {
+        let task = Task(
+            title: "Budget sign-off",
+            plan: "Work",
+            status: "In Progress",
+            waitingOn: "Sarah",
+            stakeholders: ["Alex"]
+        )
+
+        var filter = TaskBoardFilter()
+        filter.waitingOnOnly = true
+        filter.selectedStakeholder = "alex"
+
+        XCTAssertTrue(filter.matches(task, effectiveDueDate: nil, isDone: false))
+
+        filter.selectedStakeholder = "Unknown"
+        XCTAssertFalse(filter.matches(task, effectiveDueDate: nil, isDone: false))
+    }
+
+    @MainActor
+    func testRecordFollowUpPersistsEntryAndRegistersStakeholder() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TaskToolFollowUpTest-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = TaskStore()
+        store.storageURL = tempDir
+        store.loadAllData()
+
+        try store.createPlan(Plan(name: "Work"))
+        let task = Task(title: "API Review", plan: "Work", status: "In Progress")
+        try store.createTask(task)
+
+        let updated = try store.recordFollowUp(
+            for: task,
+            person: "Jordan",
+            channel: .email,
+            note: "Sent updated OpenAPI spec"
+        )
+
+        XCTAssertEqual(updated.followUps.count, 1)
+        XCTAssertEqual(updated.followUps[0].person, "Jordan")
+        XCTAssertEqual(updated.followUps[0].channel, .email)
+        XCTAssertTrue(store.settings.availableStakeholders.contains("Jordan"))
+    }
+
+    // MARK: - Screenshot OCR Title Extraction
+
+    func testScreenshotTitleExtractorPrefersProminentHeadingAndSkipsNoise() {
+        let blocks = [
+            OCRTextBlock(text: "11:42", height: 0.02, topY: 0.02),
+            OCRTextBlock(text: "File", height: 0.02, topY: 0.03),
+            OCRTextBlock(text: "https://example.com/pr/482", height: 0.02, topY: 0.08),
+            OCRTextBlock(text: "Approve Q4 Integration Cutover Plan", height: 0.07, topY: 0.16),
+            OCRTextBlock(text: "Please review by Thursday afternoon", height: 0.03, topY: 0.30)
+        ]
+
+        let title = ScreenshotTitleExtractor.suggestTitle(from: blocks)
+        XCTAssertEqual(title, "Approve Q4 Integration Cutover Plan")
+
+        let notes = ScreenshotTitleExtractor.formatExtractedNotes(from: blocks)
+        XCTAssertTrue(notes.hasPrefix("## Extracted Text\n"))
+        XCTAssertTrue(notes.contains("Approve Q4 Integration Cutover Plan"))
+        XCTAssertTrue(notes.contains("Please review by Thursday afternoon"))
+    }
+
+    func testScreenshotTitleExtractorFallsBackWhenNoReadableText() {
+        let fixedDate = Date(timeIntervalSince1970: 1_796_000_000)
+        let title = ScreenshotTitleExtractor.suggestTitle(
+            from: [OCRTextBlock(text: "12:00", height: 0.02, topY: 0.02)],
+            fallbackDate: fixedDate
+        )
+        XCTAssertTrue(title.hasPrefix("Screenshot – "))
+    }
 }
+
+
+
+

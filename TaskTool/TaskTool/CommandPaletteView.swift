@@ -56,14 +56,6 @@ struct CommandPaletteView: View {
                 perform: onSelectOverview
             ),
             .action(
-                id: "new-plan",
-                title: "Create New Plan",
-                subtitle: "Add a new Kanban board",
-                systemImage: "folder.badge.plus",
-                tint: .accentColor,
-                perform: onCreatePlan
-            ),
-            .action(
                 id: "reload",
                 title: "Reload Tasks from Disk",
                 subtitle: "Refresh all plans and task files",
@@ -73,18 +65,32 @@ struct CommandPaletteView: View {
             )
         ]
 
-        if let targetPlan = activePlan ?? taskStore.plans.sorted(by: { $0.order < $1.order }).first {
+        if taskStore.canEditStorage {
             actions.insert(
                 .action(
-                    id: "new-task",
-                    title: "New Task in \(targetPlan.name)",
-                    subtitle: "Create a task in \(targetPlan.name)",
-                    systemImage: "plus.circle.fill",
-                    tint: Color.from(string: targetPlan.color),
-                    perform: { onCreateTask(targetPlan) }
+                    id: "new-plan",
+                    title: "Create New Plan",
+                    subtitle: "Add a new Kanban board",
+                    systemImage: "folder.badge.plus",
+                    tint: .accentColor,
+                    perform: onCreatePlan
                 ),
-                at: 0
+                at: 1
             )
+
+            if let targetPlan = activePlan ?? taskStore.plans.sorted(by: { $0.order < $1.order }).first {
+                actions.insert(
+                    .action(
+                        id: "new-task",
+                        title: "New Task in \(targetPlan.name)",
+                        subtitle: "Create a task in \(targetPlan.name)",
+                        systemImage: "plus.circle.fill",
+                        tint: Color.from(string: targetPlan.color),
+                        perform: { onCreateTask(targetPlan) }
+                    ),
+                    at: 0
+                )
+            }
         }
 
         if taskStore.gitRemoteURL != nil {
@@ -141,6 +147,8 @@ struct CommandPaletteView: View {
                             || task.status.lowercased().contains(trimmed)
                             || task.body.lowercased().contains(trimmed)
                             || task.tags.contains(where: { $0.lowercased().contains(trimmed) })
+                            || (task.waitingOn?.lowercased().contains(trimmed) ?? false)
+                            || task.stakeholders.contains(where: { $0.lowercased().contains(trimmed) })
                             || (task.priority?.displayName.lowercased().contains(trimmed) ?? false)
                             || task.id.uuidString.lowercased().hasPrefix(trimmed)
                     }

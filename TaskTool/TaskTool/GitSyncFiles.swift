@@ -76,8 +76,10 @@ enum GitSyncFiles {
             }
             if isTask {
                 try keys(metadata, allowed: [
-                    "id", "type", "plan", "status", "order", "due_date", "tags",
-                    "created", "updated", "completed_at", "ping_history", "bundled_task_ids", "parent_bundle_id"
+                    "id", "type", "plan", "status", "order", "priority", "recurrence",
+                    "due_date", "tags", "waiting_on", "stakeholders",
+                    "created", "updated", "completed_at", "ping_history", "follow_ups",
+                    "bundled_task_ids", "parent_bundle_id"
                 ], path: path)
                 guard uuid(metadata["id"]), metadata["type"] as? String == "task",
                       metadata["plan"] as? String == String(parts[0]),
@@ -85,12 +87,25 @@ enum GitSyncFiles {
                       date(metadata["created"]), date(metadata["updated"]) else {
                     throw GitSyncError.invalidMetadata(path)
                 }
+                if let priority = metadata["priority"] {
+                    guard let value = priority as? String, TaskPriority(rawValue: value.lowercased()) != nil else {
+                        throw GitSyncError.invalidMetadata(path)
+                    }
+                }
+                if let recurrence = metadata["recurrence"] {
+                    guard let value = recurrence as? String, TaskRecurrence(rawValue: value.lowercased()) != nil else {
+                        throw GitSyncError.invalidMetadata(path)
+                    }
+                }
+                if let waitingOn = metadata["waiting_on"], !(waitingOn is String) {
+                    throw GitSyncError.invalidMetadata(path)
+                }
                 for key in ["due_date", "completed_at"] where metadata[key] != nil {
                     guard date(metadata[key]) else { throw GitSyncError.invalidMetadata(path) }
                 }
-                for key in ["tags", "bundled_task_ids"] where metadata[key] != nil {
+                for key in ["tags", "stakeholders", "bundled_task_ids"] where metadata[key] != nil {
                     guard let values = metadata[key] as? [String],
-                          key == "tags" || values.allSatisfy({ uuid($0) }) else {
+                          key != "bundled_task_ids" || values.allSatisfy({ uuid($0) }) else {
                         throw GitSyncError.invalidMetadata(path)
                     }
                 }
@@ -99,6 +114,28 @@ enum GitSyncFiles {
                 if let history = metadata["ping_history"] {
                     guard let values = history as? [Any], values.allSatisfy({ date($0, fractional: true) }) else {
                         throw GitSyncError.invalidMetadata(path)
+                    }
+                }
+                if let rawFollowUps = metadata["follow_ups"] {
+                    guard let entries = rawFollowUps as? [[String: Any]] else {
+                        throw GitSyncError.invalidMetadata(path)
+                    }
+                    for entry in entries {
+                        try keys(entry, allowed: ["date", "person", "channel", "note"], path: path)
+                        guard date(entry["date"], fractional: true) else {
+                            throw GitSyncError.invalidMetadata(path)
+                        }
+                        if let person = entry["person"], !(person is String) {
+                            throw GitSyncError.invalidMetadata(path)
+                        }
+                        if let channel = entry["channel"] {
+                            guard let value = channel as? String, FollowUpChannel(rawValue: value.lowercased()) != nil else {
+                                throw GitSyncError.invalidMetadata(path)
+                            }
+                        }
+                        if let note = entry["note"], !(note is String) {
+                            throw GitSyncError.invalidMetadata(path)
+                        }
                     }
                 }
                 tasks.append(.init(task: try MarkdownParser.parseTask(from: text, plan: String(parts[0])), path: path))
@@ -122,10 +159,11 @@ enum GitSyncFiles {
                 plans.append(try MarkdownParser.parsePlan(from: text, name: String(parts[0])))
             } else {
                 try keys(metadata, allowed: [
-                    "plan_order", "available_tags", "overview_selected_plan_names", "overview_focus_date",
-                    "overview_focus_note", "overview_focus_task_ids", "habits"
+                    "plan_order", "available_tags", "available_stakeholders",
+                    "overview_selected_plan_names", "overview_focus_date",
+                    "overview_focus_note", "overview_focus_task_ids", "habits", "overview_reminders"
                 ], path: path)
-                for key in ["plan_order", "available_tags", "overview_selected_plan_names", "overview_focus_task_ids"] where metadata[key] != nil {
+                for key in ["plan_order", "available_tags", "available_stakeholders", "overview_selected_plan_names", "overview_focus_task_ids"] where metadata[key] != nil {
                     // Empty YAML sequences emitted by the existing serializer load as null.
                     guard metadata[key] is NSNull || metadata[key] is [String] else { throw GitSyncError.invalidMetadata(path) }
                 }
@@ -142,6 +180,27 @@ enum GitSyncFiles {
                             throw GitSyncError.invalidMetadata(path)
                         }
                         guard dates.allSatisfy({ $0.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil }) else {
+                            throw GitSyncError.invalidMetadata(path)
+                        }
+                    }
+                }
+                if let rawReminders = metadata["overview_reminders"] {
+                    guard let reminders = rawReminders as? [[String: Any]] else { throw GitSyncError.invalidMetadata(path) }
+                    for reminder in reminders {
+                        try keys(reminder, allowed: ["id", "title", "date", "notes"], path: path)
+                        guard reminder["id"] is String, reminder["title"] is String else {
+                            throw GitSyncError.invalidMetadata(path)
+                        }
+                        if let dateValue = reminder["date"] {
+                            if let string = dateValue as? String {
+                                guard string.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else {
+                                    throw GitSyncError.invalidMetadata(path)
+                                }
+                            } else if !(dateValue is Date) {
+                                throw GitSyncError.invalidMetadata(path)
+                            }
+                        }
+                        if let notes = reminder["notes"], !(notes is String) {
                             throw GitSyncError.invalidMetadata(path)
                         }
                     }

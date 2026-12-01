@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class AutoSyncSchedulerTests: XCTestCase {
-    func testForegroundAndFiveMinutePollingStopWhileInactive() async {
+    func testForegroundAndFifteenMinutePollingStopWhileInactive() async {
         var now = Date(timeIntervalSince1970: 0)
         var attempts = 0
         let scheduler = AutoSyncScheduler(now: { now }, runsTimer: false, canSync: { true }) {
@@ -12,14 +12,14 @@ final class AutoSyncSchedulerTests: XCTestCase {
         scheduler.setActive(true)
         await scheduler.runDueSync()
         XCTAssertEqual(attempts, 1)
-        now.addTimeInterval(299)
+        now.addTimeInterval(899)
         await scheduler.runDueSync()
         XCTAssertEqual(attempts, 1)
         now.addTimeInterval(1)
         await scheduler.runDueSync()
         XCTAssertEqual(attempts, 2)
         scheduler.setActive(false)
-        now.addTimeInterval(600)
+        now.addTimeInterval(1200)
         await scheduler.runDueSync()
         XCTAssertEqual(attempts, 2)
         scheduler.setActive(true)
@@ -35,16 +35,16 @@ final class AutoSyncSchedulerTests: XCTestCase {
         }
         scheduler.setActive(true)
         scheduler.recordEdit()
-        now.addTimeInterval(4)
+        now.addTimeInterval(59)
         scheduler.recordEdit()
         await scheduler.runDueSync()
-        now.addTimeInterval(4)
+        now.addTimeInterval(59)
         await scheduler.runDueSync()
         XCTAssertEqual(attempts, 0)
         now.addTimeInterval(1)
         await scheduler.runDueSync()
         XCTAssertEqual(attempts, 1)
-        now.addTimeInterval(5)
+        now.addTimeInterval(60)
         await scheduler.runDueSync()
         XCTAssertEqual(attempts, 1)
     }
@@ -58,7 +58,7 @@ final class AutoSyncSchedulerTests: XCTestCase {
         }
         scheduler.setActive(true)
         scheduler.recordEdit()
-        now.addTimeInterval(10)
+        now.addTimeInterval(65)
         await scheduler.runDueSync()
         XCTAssertEqual(attempts, 0)
         eligible = true
@@ -66,7 +66,7 @@ final class AutoSyncSchedulerTests: XCTestCase {
         XCTAssertEqual(attempts, 1)
         scheduler.setPaused(true)
         scheduler.recordEdit()
-        now.addTimeInterval(600)
+        now.addTimeInterval(1200)
         scheduler.setActive(false)
         scheduler.setActive(true)
         await scheduler.runDueSync()
@@ -84,9 +84,9 @@ final class AutoSyncSchedulerTests: XCTestCase {
         }
         scheduler.setActive(true)
         scheduler.recordEdit()
-        now.addTimeInterval(5)
+        now.addTimeInterval(60)
         await scheduler.runDueSync()
-        for _ in 0..<299 {
+        for _ in 0..<899 {
             now.addTimeInterval(1)
             await scheduler.runDueSync()
         }
@@ -96,7 +96,7 @@ final class AutoSyncSchedulerTests: XCTestCase {
         XCTAssertEqual(attempts, 2)
         scheduler.recordEdit()
         scheduler.recordSyncAttempt()
-        now.addTimeInterval(5)
+        now.addTimeInterval(60)
         await scheduler.runDueSync()
         XCTAssertEqual(attempts, 2, "A manual attempt also clears the edit-triggered attempt.")
     }

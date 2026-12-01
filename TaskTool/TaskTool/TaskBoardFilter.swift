@@ -33,6 +33,8 @@ enum DueDateFilter: String, CaseIterable, Hashable {
 struct TaskBoardFilter: Equatable {
     var selectedTags: Set<String> = []
     var selectedPriorities: Set<TaskPriority> = []
+    var selectedStakeholder: String? = nil
+    var waitingOnOnly: Bool = false
     var dueDateFilter: DueDateFilter? = nil
     var recurringOnly: Bool = false
     var stalePingOnly: Bool = false
@@ -40,6 +42,8 @@ struct TaskBoardFilter: Equatable {
     var isActive: Bool {
         !selectedTags.isEmpty
             || !selectedPriorities.isEmpty
+            || selectedStakeholder != nil
+            || waitingOnOnly
             || dueDateFilter != nil
             || recurringOnly
             || stalePingOnly
@@ -48,6 +52,8 @@ struct TaskBoardFilter: Equatable {
     var activeFilterCount: Int {
         selectedTags.count
             + selectedPriorities.count
+            + (selectedStakeholder != nil ? 1 : 0)
+            + (waitingOnOnly ? 1 : 0)
             + (dueDateFilter != nil ? 1 : 0)
             + (recurringOnly ? 1 : 0)
             + (stalePingOnly ? 1 : 0)
@@ -56,6 +62,8 @@ struct TaskBoardFilter: Equatable {
     mutating func clear() {
         selectedTags.removeAll()
         selectedPriorities.removeAll()
+        selectedStakeholder = nil
+        waitingOnOnly = false
         dueDateFilter = nil
         recurringOnly = false
         stalePingOnly = false
@@ -75,7 +83,20 @@ struct TaskBoardFilter: Equatable {
             let matchesSearch = task.title.lowercased().contains(query)
                 || task.body.lowercased().contains(query)
                 || task.tags.contains(where: { $0.lowercased().contains(query) })
+                || (task.waitingOn?.lowercased().contains(query) ?? false)
+                || task.stakeholders.contains(where: { $0.lowercased().contains(query) })
             if !matchesSearch { return false }
+        }
+
+        if waitingOnOnly {
+            guard let waitingOn = task.waitingOn, !waitingOn.isEmpty else { return false }
+        }
+
+        if let selectedStakeholder, !selectedStakeholder.isEmpty {
+            let target = selectedStakeholder.lowercased()
+            let matchesWaiting = task.waitingOn?.lowercased() == target
+            let matchesStakeholders = task.stakeholders.contains(where: { $0.lowercased() == target })
+            if !matchesWaiting && !matchesStakeholders { return false }
         }
 
         if !selectedTags.isEmpty {
