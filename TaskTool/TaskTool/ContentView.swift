@@ -1924,6 +1924,7 @@ struct NewTaskView: View {
     @State private var title = ""
     @State private var taskBody = ""
     @State private var taskBodySelection: TextSelection?
+    @State private var selectedStatus: String
     @State private var tags: [String] = []
     @State private var priority: TaskPriority? = nil
     @State private var recurrence: TaskRecurrence? = nil
@@ -1932,153 +1933,16 @@ struct NewTaskView: View {
     @State private var showError = false
     @State private var errorMessage = ""
     @FocusState private var descriptionFocused: Bool
-    
-    var body: some View {
-        VStack(spacing: 20) {
-            Text("New Task")
-                .font(.title)
 
-            Grid(horizontalSpacing: 16, verticalSpacing: 20) {
-                GridRow(alignment: .firstTextBaseline) {
-                    Text("Task Title")
-                        .gridColumnAlignment(.trailing)
-                        .foregroundStyle(.secondary)
-                    TextField("", text: $title)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                GridRow(alignment: .top) {
-                    Text("Description")
-                        .gridColumnAlignment(.trailing)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 3)
-                    TextEditor(text: $taskBody, selection: $taskBodySelection)
-                        .frame(height: 160)
-                        .focused($descriptionFocused)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5)
-                                .stroke(descriptionFocused ? Color.accentColor : Color.primary.opacity(0.2),
-                                        lineWidth: descriptionFocused ? 2 : 1)
-                        )
-                        .background(
-                            MarkdownFormattingShortcuts(text: $taskBody, selection: $taskBodySelection, isActive: descriptionFocused)
-                        )
-                }
-
-                GridRow(alignment: .firstTextBaseline) {
-                    Text("Priority")
-                        .gridColumnAlignment(.trailing)
-                        .foregroundStyle(.secondary)
-                    Picker("Priority", selection: $priority) {
-                        Text("None").tag(TaskPriority?.none)
-                        ForEach(TaskPriority.allCases, id: \.self) { level in
-                            Text(level.displayName).tag(TaskPriority?.some(level))
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                }
-
-                GridRow(alignment: .firstTextBaseline) {
-                    Text("Repeat")
-                        .gridColumnAlignment(.trailing)
-                        .foregroundStyle(.secondary)
-                    Picker("Repeat", selection: $recurrence) {
-                        Text("Never").tag(TaskRecurrence?.none)
-                        ForEach(TaskRecurrence.allCases, id: \.self) { cadence in
-                            Text(cadence.displayName).tag(TaskRecurrence?.some(cadence))
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                GridRow(alignment: .firstTextBaseline) {
-                    Text("Tags")
-                        .gridColumnAlignment(.trailing)
-                        .foregroundStyle(.secondary)
-                    TagInputView(tags: $tags)
-                }
-
-                GridRow(alignment: .firstTextBaseline) {
-                    Text("").gridColumnAlignment(.trailing)
-                    Toggle("Due Date", isOn: $hasDueDate)
-                        .toggleStyle(.checkbox)
-                        .onChange(of: hasDueDate) { _, newValue in
-                            if newValue && dueDate == nil {
-                                dueDate = Date()
-                            } else if !newValue {
-                                dueDate = nil
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                if hasDueDate {
-                    GridRow(alignment: .firstTextBaseline) {
-                        Text("").gridColumnAlignment(.trailing)
-                        DatePicker("", selection: Binding($dueDate, default: Date()), displayedComponents: .date)
-                            .labelsHidden()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-            .padding(24)
-
-            if showError {
-                Text(errorMessage)
-                    .foregroundColor(.taskToolDanger)
-                    .font(.caption)
-            }
-
-            DialogFooterButtons(
-                confirmTitle: "Create",
-                confirmDisabled: title.isEmpty,
-                confirmShortcut: KeyboardShortcut(.return, modifiers: .command),
-                onCancel: { dismiss() },
-                onConfirm: {
-                    let defaultStatus = plan.statuses.sorted(by: { $0.order < $1.order }).first?.name ?? "To Do"
-                    let task = Task(
-                        title: title,
-                        plan: plan.name,
-                        status: defaultStatus,
-                        priority: priority,
-                        recurrence: recurrence,
-                        dueDate: hasDueDate ? dueDate : nil,
-                        tags: tags,
-                        body: taskBody
-                    )
-                    do {
-                        try taskStore.createTask(task)
-                        dismiss()
-                    } catch {
-                        errorMessage = "Failed to create task: \(error.localizedDescription)"
-                        showError = true
-                    }
-                }
-            )
-        }
-        .padding()
-        .frame(width: 640)
+    private var sortedStatuses: [Plan.TaskStatus] {
+        plan.statuses.sorted(by: { $0.order < $1.order })
     }
-}
 
-struct NewTaskViewForStatus: View {
-    let plan: Plan
-    let statusName: String
-    @Environment(\.dismiss) var dismiss
-    @EnvironmentObject var taskStore: TaskStore
-    @State private var title = ""
-    @State private var taskBody = ""
-    @State private var taskBodySelection: TextSelection?
-    @State private var tags: [String] = []
-    @State private var priority: TaskPriority? = nil
-    @State private var recurrence: TaskRecurrence? = nil
-    @State private var dueDate: Date?
-    @State private var hasDueDate = false
-    @State private var showError = false
-    @State private var errorMessage = ""
-    @FocusState private var descriptionFocused: Bool
+    init(plan: Plan, initialStatus: String? = nil) {
+        self.plan = plan
+        let defaultStatus = plan.statuses.sorted(by: { $0.order < $1.order }).first?.name ?? "To Do"
+        _selectedStatus = State(initialValue: initialStatus ?? defaultStatus)
+    }
     
     var body: some View {
         VStack(spacing: 20) {
@@ -2113,6 +1977,31 @@ struct NewTaskViewForStatus: View {
                         )
                 }
 
+                if !sortedStatuses.isEmpty {
+                    GridRow(alignment: .firstTextBaseline) {
+                        Text("Status")
+                            .gridColumnAlignment(.trailing)
+                            .foregroundStyle(.secondary)
+                        if sortedStatuses.count <= 4 {
+                            Picker("Status", selection: $selectedStatus) {
+                                ForEach(sortedStatuses) { status in
+                                    Text(status.name).tag(status.name)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                        } else {
+                            Picker("Status", selection: $selectedStatus) {
+                                ForEach(sortedStatuses) { status in
+                                    Text(status.name).tag(status.name)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+
                 GridRow(alignment: .firstTextBaseline) {
                     Text("Priority")
                         .gridColumnAlignment(.trailing)
@@ -2188,7 +2077,7 @@ struct NewTaskViewForStatus: View {
                     let task = Task(
                         title: title,
                         plan: plan.name,
-                        status: statusName,
+                        status: selectedStatus,
                         priority: priority,
                         recurrence: recurrence,
                         dueDate: hasDueDate ? dueDate : nil,
@@ -2207,6 +2096,15 @@ struct NewTaskViewForStatus: View {
         }
         .padding()
         .frame(width: 640)
+    }
+}
+
+struct NewTaskViewForStatus: View {
+    let plan: Plan
+    let statusName: String
+
+    var body: some View {
+        NewTaskView(plan: plan, initialStatus: statusName)
     }
 }
 
