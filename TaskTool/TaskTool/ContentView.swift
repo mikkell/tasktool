@@ -2756,6 +2756,32 @@ struct TaskDetailView: View {
             // Content
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    // Plan
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Plan")
+                            .font(.headline)
+                        Picker("Plan", selection: $editedTask.plan) {
+                            ForEach(taskStore.plans.sorted(by: { $0.order < $1.order })) { plan in
+                                Text(plan.name).tag(plan.name)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .onChange(of: editedTask.plan) { oldValue, newValue in
+                            // Check if the new plan has the task's current status
+                            if let newPlan = taskStore.plans.first(where: { $0.name == newValue }) {
+                                let hasMatchingStatus = newPlan.statuses.contains { $0.name == editedTask.status }
+                                
+                                if !hasMatchingStatus {
+                                    // Map to the first status in the new plan if no match
+                                    if let firstStatus = newPlan.statuses.sorted(by: { $0.order < $1.order }).first {
+                                        editedTask.status = firstStatus.name
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Keep the full stable identifier visible above the editable fields,
                     // with both text selection and a one-click clipboard action.
                     VStack(alignment: .leading, spacing: 8) {
@@ -3141,31 +3167,6 @@ struct TaskDetailView: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.15), lineWidth: 1))
                     }
 
-                    // Plan
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Plan")
-                            .font(.headline)
-                        Picker("Plan", selection: $editedTask.plan) {
-                            ForEach(taskStore.plans.sorted(by: { $0.order < $1.order })) { plan in
-                                Text(plan.name).tag(plan.name)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .onChange(of: editedTask.plan) { oldValue, newValue in
-                            // Check if the new plan has the task's current status
-                            if let newPlan = taskStore.plans.first(where: { $0.name == newValue }) {
-                                let hasMatchingStatus = newPlan.statuses.contains { $0.name == editedTask.status }
-                                
-                                if !hasMatchingStatus {
-                                    // Map to the first status in the new plan if no match
-                                    if let firstStatus = newPlan.statuses.sorted(by: { $0.order < $1.order }).first {
-                                        editedTask.status = firstStatus.name
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    
                     // Metadata
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Created: \(task.created, style: .date) at \(task.created, style: .time)")
