@@ -247,6 +247,7 @@ struct ContentView: View {
     @State private var paletteTaskToOpen: Task?
     @State private var paletteNewTaskPlan: Plan?
     @State private var editingPlan: Plan?
+    @State private var duplicatingPlan: Plan?
     @State private var planToDelete: Plan?
     @State private var deleteErrorMessage = ""
     @State private var showingDeleteError = false
@@ -255,25 +256,14 @@ struct ContentView: View {
         VStack(spacing: 0) {
         Group {
             if taskStore.storageURL == nil {
-                VStack(spacing: 20) {
-                    Image(systemName: "folder.badge.questionmark")
-                        .font(.system(size: 64))
-                        .foregroundColor(.secondary)
-
-                    Text("Choose Storage Location")
-                        .font(.title)
-
-                    Text("Select a folder where your tasks and plans will be stored")
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
-
-                    Button("Choose Folder") {
-                        showFolderPicker()
+                FirstLaunchStorageView(
+                    onChooseWithGTDTemplate: {
+                        showFolderPicker(applyGTDTemplate: true)
+                    },
+                    onChooseExistingOrEmpty: {
+                        showFolderPicker(applyGTDTemplate: false)
                     }
-                    .buttonStyle(.borderedProminent)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                )
             } else {
                 NavigationSplitView {
                 List(selection: Binding(
@@ -314,6 +304,11 @@ struct ContentView: View {
                             .contextMenu {
                                 Button("Edit...") {
                                     editingPlan = plan
+                                }
+                                .disabled(!taskStore.canEditStorage)
+
+                                Button("Duplicate...") {
+                                    duplicatingPlan = plan
                                 }
                                 .disabled(!taskStore.canEditStorage)
                                 
@@ -435,6 +430,13 @@ struct ContentView: View {
                 EditPlanView(plan: plan)
                     .modifier(DeferAutomaticSync())
             }
+            .sheet(item: $duplicatingPlan) { plan in
+                DuplicatePlanView(sourcePlan: plan) { createdPlan in
+                    selectedPlan = createdPlan
+                    showingOverview = false
+                }
+                .modifier(DeferAutomaticSync())
+            }
             .alert("Delete Plan", isPresented: Binding(
                 get: { planToDelete != nil },
                 set: { if !$0 { planToDelete = nil } }
@@ -532,17 +534,27 @@ struct ContentView: View {
         }
     }
     
-    private func showFolderPicker() {
+    private func showFolderPicker(applyGTDTemplate: Bool = false) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.message = "Choose where to store your tasks and plans"
-        panel.prompt = "Choose"
+        panel.message = applyGTDTemplate
+            ? "Choose a folder where TaskTool will create the Getting Things Done structure"
+            : "Choose where to store your tasks and plans"
+        panel.prompt = applyGTDTemplate ? "Create Here" : "Choose"
         
         if panel.runModal() == .OK, let url = panel.url {
             taskStore.setStorageLocation(url)
+            if applyGTDTemplate {
+                do {
+                    try taskStore.applyGettingThingsDoneTemplate()
+                } catch {
+                    deleteErrorMessage = "Failed to create GTD template: \(error.localizedDescription)"
+                    showingDeleteError = true
+                }
+            }
         }
     }
     
@@ -1858,14 +1870,120 @@ private struct ArchiveTasksSheet: View {
     }
 }
 
+struct FirstLaunchStorageView: View {
+    let onChooseWithGTDTemplate: () -> Void
+    let onChooseExistingOrEmpty: () -> Void
+
+    private let gtdPlans = TaskStore.gettingThingsDoneTemplatePlans()
+
+    var body: some View {
+        VStack(spacing: 24) {
+            VStack(spacing: 10) {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 54))
+                    .foregroundStyle(Color.accentColor)
+
+                Text("Welcome to TaskTool")
+                    .font(.largeTitle.bold())
+
+                Text("Choose a folder for your tasks and plans. Would you like to start with a Getting Things Done (GTD) folder structure?")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 480)
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(Color.accentColor)
+                    Text("Getting Things Done (GTD) Template")
+                        .font(.headline)
+                    Spacer()
+                    Text("\(gtdPlans.count) plans")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Text("Creates a ready-to-use GTD folder hierarchy with tailored columns and context tags:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(gtdPlans) { plan in
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(Color.from(string: plan.color))
+                                .frame(width: 8, height: 8)
+                            Text(plan.name)
+                                .font(.subheadline.weight(.medium))
+                                .frame(width: 118, alignment: .leading)
+                            Text(plan.statuses.sorted(by: { $0.order < $1.order }).map(\.name).joined(separator: " → "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+
+                HStack(spacing: 6) {
+                    Text("Tags:")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text(TaskStore.gettingThingsDoneTemplateTags.joined(separator: ", "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.top, 2)
+            }
+            .padding(16)
+            .frame(maxWidth: 500, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .cornerRadius(10)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+            )
+
+            HStack(spacing: 12) {
+                Button("Choose Empty or Existing Folder") {
+                    onChooseExistingOrEmpty()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+
+                Button("Create with GTD Template") {
+                    onChooseWithGTDTemplate()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 struct NewPlanView: View {
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var taskStore: TaskStore
     @State private var name = ""
     @State private var description = ""
     @State private var color = "blue"
+    @State private var templatePlanID: UUID? = nil
     @State private var showError = false
     @State private var errorMessage = ""
+
+    private var sortedPlans: [Plan] {
+        taskStore.plans.sorted(by: { $0.order < $1.order })
+    }
+
+    private var templatePlan: Plan? {
+        guard let templatePlanID else { return nil }
+        return taskStore.plans.first(where: { $0.id == templatePlanID })
+    }
     
     var body: some View {
         VStack(spacing: 20) {
@@ -1882,8 +2000,28 @@ struct NewPlanView: View {
                     Text("Orange").tag("orange")
                     Text("Purple").tag("purple")
                 }
+                if !sortedPlans.isEmpty {
+                    Picker("Copy settings from", selection: $templatePlanID) {
+                        Text("None (Default Columns)").tag(UUID?.none)
+                        ForEach(sortedPlans) { plan in
+                            Text(plan.name).tag(UUID?.some(plan.id))
+                        }
+                    }
+                    .onChange(of: templatePlanID) { _, newID in
+                        guard let newID,
+                              let source = taskStore.plans.first(where: { $0.id == newID }) else { return }
+                        color = source.color
+                        if description.isEmpty {
+                            description = source.description
+                        }
+                    }
+                }
             }
             .padding()
+
+            if let source = templatePlan {
+                PlanStatusPreviewStrip(statuses: source.statuses)
+            }
             
             if showError {
                 Text(errorMessage)
@@ -1893,17 +2031,27 @@ struct NewPlanView: View {
             
             DialogFooterButtons(
                 confirmTitle: "Create",
-                confirmDisabled: name.isEmpty,
+                confirmDisabled: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 onCancel: { dismiss() },
                 onConfirm: {
-                    if taskStore.plans.contains(where: { $0.name.lowercased() == name.lowercased() }) {
-                        errorMessage = "A plan named '\(name)' already exists"
+                    let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if taskStore.plans.contains(where: { $0.name.lowercased() == trimmedName.lowercased() }) {
+                        errorMessage = "A plan named '\(trimmedName)' already exists"
                         showError = true
                         return
                     }
-                    let plan = Plan(name: name, color: color, description: description)
                     do {
-                        try taskStore.createPlan(plan)
+                        if let source = templatePlan {
+                            try taskStore.duplicatePlan(
+                                source,
+                                newName: trimmedName,
+                                description: description,
+                                color: color
+                            )
+                        } else {
+                            let plan = Plan(name: trimmedName, color: color, description: description)
+                            try taskStore.createPlan(plan)
+                        }
                         dismiss()
                     } catch {
                         errorMessage = "Failed to create plan: \(error.localizedDescription)"
@@ -1913,7 +2061,122 @@ struct NewPlanView: View {
             )
         }
         .padding()
-        .frame(width: 400)
+        .frame(width: 440)
+    }
+}
+
+struct DuplicatePlanView: View {
+    let sourcePlan: Plan
+    var onCreated: ((Plan) -> Void)? = nil
+    @Environment(\.dismiss) var dismiss
+    @EnvironmentObject var taskStore: TaskStore
+    @State private var name = ""
+    @State private var description: String
+    @State private var color: String
+    @State private var showError = false
+    @State private var errorMessage = ""
+
+    init(sourcePlan: Plan, onCreated: ((Plan) -> Void)? = nil) {
+        self.sourcePlan = sourcePlan
+        self.onCreated = onCreated
+        _description = State(initialValue: sourcePlan.description)
+        _color = State(initialValue: sourcePlan.color)
+    }
+
+    var body: some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 4) {
+                Text("Duplicate Plan")
+                    .font(.title)
+                Text("Copies settings and columns from '\(sourcePlan.name)' without tasks.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Form {
+                TextField("Plan Name", text: $name)
+                TextField("Description", text: $description)
+                Picker("Color", selection: $color) {
+                    Text("Blue").tag("blue")
+                    Text("Green").tag("green")
+                    Text("Red").tag("red")
+                    Text("Orange").tag("orange")
+                    Text("Purple").tag("purple")
+                }
+            }
+            .padding(.horizontal)
+
+            PlanStatusPreviewStrip(statuses: sourcePlan.statuses)
+
+            if showError {
+                Text(errorMessage)
+                    .foregroundColor(.taskToolDanger)
+                    .font(.caption)
+            }
+
+            DialogFooterButtons(
+                confirmTitle: "Duplicate",
+                confirmDisabled: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                onCancel: { dismiss() },
+                onConfirm: {
+                    do {
+                        let created = try taskStore.duplicatePlan(
+                            sourcePlan,
+                            newName: name,
+                            description: description,
+                            color: color
+                        )
+                        onCreated?(created)
+                        dismiss()
+                    } catch {
+                        errorMessage = error.localizedDescription
+                        showError = true
+                    }
+                }
+            )
+        }
+        .padding()
+        .frame(width: 440)
+        .onAppear {
+            if name.isEmpty {
+                name = taskStore.suggestedDuplicatePlanName(for: sourcePlan.name)
+            }
+        }
+    }
+}
+
+private struct PlanStatusPreviewStrip: View {
+    let statuses: [Plan.TaskStatus]
+
+    private var sortedStatuses: [Plan.TaskStatus] {
+        statuses.sorted(by: { $0.order < $1.order })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Columns to copy (\(sortedStatuses.count))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(sortedStatuses) { status in
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.from(string: status.color))
+                                .frame(width: 7, height: 7)
+                            Text(status.name)
+                                .font(.caption)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.12))
+                        .cornerRadius(6)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
     }
 }
 
@@ -2003,6 +2266,29 @@ struct NewTaskView: View {
                 }
 
                 GridRow(alignment: .firstTextBaseline) {
+                    Text("").gridColumnAlignment(.trailing)
+                    Toggle("Due Date", isOn: $hasDueDate)
+                        .toggleStyle(.checkbox)
+                        .onChange(of: hasDueDate) { _, newValue in
+                            if newValue && dueDate == nil {
+                                dueDate = Date()
+                            } else if !newValue {
+                                dueDate = nil
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if hasDueDate {
+                    GridRow(alignment: .firstTextBaseline) {
+                        Text("").gridColumnAlignment(.trailing)
+                        DatePicker("", selection: Binding($dueDate, default: Date()), displayedComponents: .date)
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+
+                GridRow(alignment: .firstTextBaseline) {
                     Text("Priority")
                         .gridColumnAlignment(.trailing)
                         .foregroundStyle(.secondary)
@@ -2035,29 +2321,6 @@ struct NewTaskView: View {
                         .gridColumnAlignment(.trailing)
                         .foregroundStyle(.secondary)
                     TagInputView(tags: $tags)
-                }
-
-                GridRow(alignment: .firstTextBaseline) {
-                    Text("").gridColumnAlignment(.trailing)
-                    Toggle("Due Date", isOn: $hasDueDate)
-                        .toggleStyle(.checkbox)
-                        .onChange(of: hasDueDate) { _, newValue in
-                            if newValue && dueDate == nil {
-                                dueDate = Date()
-                            } else if !newValue {
-                                dueDate = nil
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                if hasDueDate {
-                    GridRow(alignment: .firstTextBaseline) {
-                        Text("").gridColumnAlignment(.trailing)
-                        DatePicker("", selection: Binding($dueDate, default: Date()), displayedComponents: .date)
-                            .labelsHidden()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
                 }
             }
             .padding(24)
@@ -2936,6 +3199,26 @@ struct TaskDetailView: View {
                             }
                         }
                     }
+
+                    // Due Date
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Due Date", isOn: $hasDueDate)
+                            .font(.headline)
+                            .onChange(of: hasDueDate) { _, newValue in
+                                if newValue && editedTask.dueDate == nil {
+                                    editedTask.dueDate = Date()
+                                } else if !newValue {
+                                    editedTask.dueDate = nil
+                                }
+                            }
+                        
+                        if hasDueDate {
+                            HStack {
+                                DatePicker("Date", selection: Binding($editedTask.dueDate, default: Date()), displayedComponents: .date)
+                                Spacer()
+                            }
+                        }
+                    }
                     
                     // Description
                     VStack(alignment: .leading, spacing: 8) {
@@ -3067,26 +3350,6 @@ struct TaskDetailView: View {
                             }
                             .labelsHidden()
                             .frame(width: 150)
-                        }
-                    }
-
-                    // Due Date
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Due Date", isOn: $hasDueDate)
-                            .font(.headline)
-                            .onChange(of: hasDueDate) { _, newValue in
-                                if newValue && editedTask.dueDate == nil {
-                                    editedTask.dueDate = Date()
-                                } else if !newValue {
-                                    editedTask.dueDate = nil
-                                }
-                            }
-                        
-                        if hasDueDate {
-                            HStack {
-                                DatePicker("Date", selection: Binding($editedTask.dueDate, default: Date()), displayedComponents: .date)
-                                Spacer()
-                            }
                         }
                     }
                     

@@ -834,6 +834,144 @@ class TaskStore: ObservableObject {
         
         debugLog("✅ Plan added to plans array. Total plans: \(plans.count)")
     }
+
+    func suggestedDuplicatePlanName(for baseName: String) -> String {
+        let existingNames = Set(plans.map { $0.name.lowercased() })
+        let firstCandidate = "\(baseName) Copy"
+        if !existingNames.contains(firstCandidate.lowercased()) {
+            return firstCandidate
+        }
+        var suffix = 2
+        while existingNames.contains("\(baseName) Copy \(suffix)".lowercased()) {
+            suffix += 1
+        }
+        return "\(baseName) Copy \(suffix)"
+    }
+
+    @discardableResult
+    func duplicatePlan(
+        _ source: Plan,
+        newName: String,
+        description: String? = nil,
+        color: String? = nil
+    ) throws -> Plan {
+        let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw NSError(
+                domain: "TaskStore",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Plan name cannot be empty"]
+            )
+        }
+        if plans.contains(where: { $0.name.lowercased() == trimmedName.lowercased() }) {
+            throw NSError(
+                domain: "TaskStore",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "A plan named '\(trimmedName)' already exists"]
+            )
+        }
+
+        let copiedStatuses = source.statuses
+            .sorted(by: { $0.order < $1.order })
+            .map { status in
+                Plan.TaskStatus(
+                    id: UUID(),
+                    name: status.name,
+                    color: status.color,
+                    order: status.order
+                )
+            }
+
+        let duplicatedPlan = Plan(
+            id: UUID(),
+            name: trimmedName,
+            color: color ?? source.color,
+            created: Date(),
+            description: description ?? source.description,
+            statuses: copiedStatuses.isEmpty ? Plan.defaultStatuses() : copiedStatuses,
+            order: plans.count
+        )
+
+        try createPlan(duplicatedPlan)
+        return plans.last ?? duplicatedPlan
+    }
+
+    // MARK: - Getting Things Done (GTD) Template
+
+    static let gettingThingsDoneTemplateTags: [String] = [
+        "@calls", "@computer", "@errands", "@agenda", "quick-win", "weekly-review"
+    ]
+
+    static func gettingThingsDoneTemplatePlans() -> [Plan] {
+        [
+            Plan(
+                name: "Inbox",
+                color: "blue",
+                description: "Capture everything first; clarify and move to the right list",
+                statuses: [
+                    Plan.TaskStatus(name: "To Process", color: "gray", order: 0),
+                    Plan.TaskStatus(name: "Clarified", color: "blue", order: 1),
+                    Plan.TaskStatus(name: "Done", color: "green", order: 2)
+                ]
+            ),
+            Plan(
+                name: "Next Actions",
+                color: "green",
+                description: "Concrete, actionable next steps ready to work on",
+                statuses: [
+                    Plan.TaskStatus(name: "To Do", color: "gray", order: 0),
+                    Plan.TaskStatus(name: "In Progress", color: "blue", order: 1),
+                    Plan.TaskStatus(name: "Done", color: "green", order: 2)
+                ]
+            ),
+            Plan(
+                name: "Waiting For",
+                color: "orange",
+                description: "Delegated tasks and items blocked on others",
+                statuses: [
+                    Plan.TaskStatus(name: "Waiting", color: "orange", order: 0),
+                    Plan.TaskStatus(name: "Follow Up", color: "red", order: 1),
+                    Plan.TaskStatus(name: "Done", color: "green", order: 2)
+                ]
+            ),
+            Plan(
+                name: "Projects",
+                color: "purple",
+                description: "Multi-step outcomes requiring more than one action",
+                statuses: [
+                    Plan.TaskStatus(name: "Planning", color: "gray", order: 0),
+                    Plan.TaskStatus(name: "Active", color: "purple", order: 1),
+                    Plan.TaskStatus(name: "Review", color: "orange", order: 2),
+                    Plan.TaskStatus(name: "Done", color: "green", order: 3)
+                ]
+            ),
+            Plan(
+                name: "Someday Maybe",
+                color: "gray",
+                description: "Ideas and future possibilities to revisit during weekly reviews",
+                statuses: [
+                    Plan.TaskStatus(name: "Ideas", color: "gray", order: 0),
+                    Plan.TaskStatus(name: "Exploring", color: "blue", order: 1),
+                    Plan.TaskStatus(name: "Done", color: "green", order: 2)
+                ]
+            )
+        ]
+    }
+
+    /// Creates the Getting Things Done (GTD) folder structure (`plan.yaml` per GTD list
+    /// plus starter context tags in `settings.yaml`), skipping any plan that already exists.
+    func applyGettingThingsDoneTemplate() throws {
+        try requireWritableStorage()
+        guard storageURL != nil else { return }
+
+        let existingNames = Set(plans.map { $0.name.lowercased() })
+        for templatePlan in Self.gettingThingsDoneTemplatePlans() {
+            if !existingNames.contains(templatePlan.name.lowercased()) {
+                try createPlan(templatePlan)
+            }
+        }
+        try registerTags(Self.gettingThingsDoneTemplateTags)
+    }
     
     func updatePlan(_ plan: Plan) throws {
         try requireWritableStorage()
@@ -956,6 +1094,25 @@ class TaskStore: ObservableObject {
         }
         for index in archivedTasks.indices where archivedTasks[index].plan == oldName {
             archivedTasks[index].plan = newName
+        }
+
+        // Also update archived task files on disk so their frontmatter `plan:` matches
+        // the renamed folder (required by GitSyncFiles validation).
+        let archiveFolder = newPlanFolder.appendingPathComponent("Archived")
+        if let enumerator = fileManager.enumerator(
+            at: archiveFolder,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let fileURL as URL in enumerator where fileURL.pathExtension == "md" {
+                guard let raw = try? String(contentsOf: fileURL, encoding: .utf8),
+                      var archivedTask = try? MarkdownParser.parseTask(from: raw, plan: newName) else {
+                    continue
+                }
+                archivedTask.plan = newName
+                let updatedContent = MarkdownParser.serializeTask(archivedTask)
+                try? updatedContent.write(to: fileURL, atomically: false, encoding: .utf8)
+            }
         }
 
         // Update settings.yaml plan order and any explicit Overview filter.

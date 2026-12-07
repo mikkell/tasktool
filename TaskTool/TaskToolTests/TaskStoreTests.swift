@@ -1381,4 +1381,122 @@ final class TaskStoreTests: XCTestCase {
         XCTAssertEqual(updatedMoving.status, "Done")
         XCTAssertEqual(updatedMoving.order, 1)
     }
+
+    // MARK: - Plan Duplication
+
+    func testDuplicatePlanCopiesSettingsAndStatusesWithFreshIDsWithoutTasks() throws {
+        let customStatuses = [
+            Plan.TaskStatus(name: "Backlog", color: "gray", order: 0),
+            Plan.TaskStatus(name: "Active", color: "orange", order: 1),
+            Plan.TaskStatus(name: "QA", color: "purple", order: 2),
+            Plan.TaskStatus(name: "Done", color: "green", order: 3)
+        ]
+        let source = Plan(
+            name: "Q46",
+            color: "purple",
+            description: "Quarter delivery board",
+            statuses: customStatuses
+        )
+        try taskStore.createPlan(source)
+        try taskStore.createTask(Task(title: "Existing task", plan: "Q46", status: "Active"))
+
+        let duplicated = try taskStore.duplicatePlan(source, newName: "Q47")
+
+        XCTAssertNotEqual(duplicated.id, source.id)
+        XCTAssertEqual(duplicated.name, "Q47")
+        XCTAssertEqual(duplicated.color, "purple")
+        XCTAssertEqual(duplicated.description, "Quarter delivery board")
+        XCTAssertEqual(duplicated.statuses.map(\.name), ["Backlog", "Active", "QA", "Done"])
+        XCTAssertEqual(duplicated.statuses.map(\.color), ["gray", "orange", "purple", "green"])
+        XCTAssertEqual(duplicated.statuses.map(\.order), [0, 1, 2, 3])
+        XCTAssertTrue(Set(duplicated.statuses.map(\.id)).isDisjoint(with: Set(source.statuses.map(\.id))))
+        XCTAssertEqual(taskStore.tasks.filter { $0.plan == "Q47" }.count, 0)
+
+        // Verify persistence on disk
+        let fresh = TaskStore()
+        fresh.storageURL = tempDir
+        fresh.loadAllData()
+        let persisted = try XCTUnwrap(fresh.plans.first { $0.name == "Q47" })
+        XCTAssertEqual(persisted.id, duplicated.id)
+        XCTAssertEqual(persisted.color, "purple")
+        XCTAssertEqual(persisted.description, "Quarter delivery board")
+        XCTAssertEqual(persisted.statuses.map(\.name), ["Backlog", "Active", "QA", "Done"])
+        XCTAssertEqual(fresh.settings.planOrder, ["Q46", "Q47"])
+    }
+
+    func testDuplicatePlanRejectsCaseInsensitiveNameCollisionAndSuggestsUniqueNames() throws {
+        let source = Plan(name: "Work", color: "blue")
+        try taskStore.createPlan(source)
+
+        XCTAssertThrowsError(try taskStore.duplicatePlan(source, newName: "work"))
+        XCTAssertEqual(taskStore.suggestedDuplicatePlanName(for: "Work"), "Work Copy")
+
+        try taskStore.duplicatePlan(source, newName: "Work Copy")
+        XCTAssertEqual(taskStore.suggestedDuplicatePlanName(for: "Work"), "Work Copy 2")
+    }
+
+    /// Regression: renaming a plan must also rewrite `plan:` in archived task files on disk
+    /// so Git sync validation (`metadata["plan"] == folderName`) succeeds.
+    func testRenamePlanUpdatesArchivedTaskFilesOnDisk() throws {
+        let plan = Plan(name: "Current Focus", color: "blue")
+        try taskStore.createPlan(plan)
+        let doneTask = Task(title: "Old Done Task", plan: "Current Focus", status: "Done")
+        try taskStore.createTask(doneTask)
+        try taskStore.archiveDoneTasks(for: plan, tasks: [doneTask], subfolder: "2026-11-23")
+
+        var renamed = plan
+        renamed.name = "Next Actions"
+        try taskStore.renamePlan(plan, to: renamed)
+
+        let archivedFile = tempDir
+            .appendingPathComponent("Next Actions/Archived/2026-11-23")
+            .appendingPathComponent(doneTask.fileName)
+        let content = try String(contentsOf: archivedFile, encoding: .utf8)
+        XCTAssertTrue(content.contains("plan: Next Actions"), "Archived task frontmatter should have updated plan name")
+        XCTAssertFalse(content.contains("plan: Current Focus"))
+    }
+
+    // MARK: - Getting Things Done (GTD) Template
+
+    func testApplyGettingThingsDoneTemplateCreatesExpectedFolderStructureAndSettings() throws {
+        try taskStore.applyGettingThingsDoneTemplate()
+
+        let expectedNames = ["Inbox", "Next Actions", "Waiting For", "Projects", "Someday Maybe"]
+        XCTAssertEqual(taskStore.plans.sorted(by: { $0.order < $1.order }).map(\.name), expectedNames)
+        XCTAssertEqual(taskStore.settings.planOrder, expectedNames)
+        for tag in TaskStore.gettingThingsDoneTemplateTags {
+            XCTAssertTrue(taskStore.settings.availableTags.contains(tag))
+        }
+
+        // Verify each GTD plan folder + plan.yaml exists on disk and reloads cleanly
+        for name in expectedNames {
+            let planYaml = tempDir.appendingPathComponent(name).appendingPathComponent("plan.yaml")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: planYaml.path), "Missing plan.yaml for \(name)")
+        }
+
+        let fresh = TaskStore()
+        fresh.storageURL = tempDir
+        fresh.loadAllData()
+        XCTAssertEqual(fresh.plans.sorted(by: { $0.order < $1.order }).map(\.name), expectedNames)
+        let waitingFor = try XCTUnwrap(fresh.plans.first { $0.name == "Waiting For" })
+        XCTAssertEqual(waitingFor.statuses.sorted(by: { $0.order < $1.order }).map(\.name), ["Waiting", "Follow Up", "Done"])
+    }
+
+    func testApplyGettingThingsDoneTemplateSkipsExistingPlansWithoutOverwriting() throws {
+        let customInbox = Plan(
+            name: "Inbox",
+            color: "red",
+            description: "My custom inbox",
+            statuses: [Plan.TaskStatus(name: "Capture", color: "red", order: 0)]
+        )
+        try taskStore.createPlan(customInbox)
+
+        try taskStore.applyGettingThingsDoneTemplate()
+
+        XCTAssertEqual(taskStore.plans.count, 5)
+        let inbox = try XCTUnwrap(taskStore.plans.first { $0.name == "Inbox" })
+        XCTAssertEqual(inbox.color, "red")
+        XCTAssertEqual(inbox.description, "My custom inbox")
+        XCTAssertEqual(inbox.statuses.map(\.name), ["Capture"])
+    }
 }
