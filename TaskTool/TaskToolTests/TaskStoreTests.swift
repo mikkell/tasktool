@@ -1499,4 +1499,27 @@ final class TaskStoreTests: XCTestCase {
         XCTAssertEqual(inbox.description, "My custom inbox")
         XCTAssertEqual(inbox.statuses.map(\.name), ["Capture"])
     }
+
+    // MARK: - Plan Reordering
+
+    func testMovePlanByIDAndOffsetUpdatesOrderAndPersistsToSettings() throws {
+        try taskStore.createPlan(Plan(name: "First", color: "blue"))
+        try taskStore.createPlan(Plan(name: "Second", color: "green"))
+        try taskStore.createPlan(Plan(name: "Third", color: "orange"))
+
+        let first = try XCTUnwrap(taskStore.plans.first { $0.name == "First" })
+        let third = try XCTUnwrap(taskStore.plans.first { $0.name == "Third" })
+
+        try taskStore.movePlan(fromID: third.id, toID: first.id)
+        XCTAssertEqual(taskStore.plans.sorted(by: { $0.order < $1.order }).map(\.name), ["Third", "First", "Second"])
+        XCTAssertEqual(taskStore.settings.planOrder, ["Third", "First", "Second"])
+
+        try taskStore.movePlan(id: third.id, offset: 1)
+        XCTAssertEqual(taskStore.plans.sorted(by: { $0.order < $1.order }).map(\.name), ["First", "Third", "Second"])
+
+        let fresh = TaskStore()
+        fresh.storageURL = tempDir
+        fresh.loadAllData()
+        XCTAssertEqual(fresh.plans.sorted(by: { $0.order < $1.order }).map(\.name), ["First", "Third", "Second"])
+    }
 }

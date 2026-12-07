@@ -973,6 +973,53 @@ class TaskStore: ObservableObject {
         try registerTags(Self.gettingThingsDoneTemplateTags)
     }
     
+    func movePlan(fromID sourceID: UUID, toID targetID: UUID) throws {
+        guard sourceID != targetID else { return }
+        try requireWritableStorage()
+        var sortedPlans = plans.sorted(by: { $0.order < $1.order })
+        guard let sourceIndex = sortedPlans.firstIndex(where: { $0.id == sourceID }),
+              let targetIndex = sortedPlans.firstIndex(where: { $0.id == targetID }) else {
+            return
+        }
+        let moved = sortedPlans.remove(at: sourceIndex)
+        sortedPlans.insert(moved, at: targetIndex)
+        try applyPlanOrder(sortedPlans)
+    }
+
+    func movePlan(id: UUID, offset: Int) throws {
+        try requireWritableStorage()
+        var sortedPlans = plans.sorted(by: { $0.order < $1.order })
+        guard let currentIndex = sortedPlans.firstIndex(where: { $0.id == id }) else { return }
+        let newIndex = max(0, min(sortedPlans.count - 1, currentIndex + offset))
+        guard newIndex != currentIndex else { return }
+        let moved = sortedPlans.remove(at: currentIndex)
+        sortedPlans.insert(moved, at: newIndex)
+        try applyPlanOrder(sortedPlans)
+    }
+
+    func movePlans(fromOffsets source: IndexSet, toOffset destination: Int) throws {
+        try requireWritableStorage()
+        var sortedPlans = plans.sorted(by: { $0.order < $1.order })
+        let moving = source.sorted().compactMap { $0 < sortedPlans.count ? sortedPlans[$0] : nil }
+        let removedBeforeDestination = source.filter { $0 < destination }.count
+        for index in source.sorted(by: >) where index < sortedPlans.count {
+            sortedPlans.remove(at: index)
+        }
+        let targetIndex = max(0, min(sortedPlans.count, destination - removedBeforeDestination))
+        sortedPlans.insert(contentsOf: moving, at: targetIndex)
+        try applyPlanOrder(sortedPlans)
+    }
+
+    private func applyPlanOrder(_ orderedPlans: [Plan]) throws {
+        var updated = orderedPlans
+        for index in updated.indices {
+            updated[index].order = index
+        }
+        plans = updated
+        settings.planOrder = updated.map(\.name)
+        try saveSettings()
+    }
+
     func updatePlan(_ plan: Plan) throws {
         try requireWritableStorage()
         guard let storageURL = storageURL else { return }

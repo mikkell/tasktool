@@ -249,6 +249,7 @@ struct ContentView: View {
     @State private var editingPlan: Plan?
     @State private var duplicatingPlan: Plan?
     @State private var planToDelete: Plan?
+    @State private var draggingPlanID: UUID?
     @State private var deleteErrorMessage = ""
     @State private var showingDeleteError = false
 
@@ -288,20 +289,39 @@ struct ContentView: View {
                     }
 
                     Section("Plans") {
-                        ForEach(Array(taskStore.plans.sorted(by: { $0.order < $1.order }).enumerated()), id: \.element.id) { index, plan in
+                        let sortedPlans = taskStore.plans.sorted(by: { $0.order < $1.order })
+                        ForEach(Array(sortedPlans.enumerated()), id: \.element.id) { index, plan in
                             PlanSidebarRow(
                                 plan: plan,
                                 shortcutNumber: index < 9 ? index + 1 : nil,
                                 isSelected: selectedPlan?.id == plan.id && !showingOverview,
+                                isDraggingPlan: draggingPlanID != nil,
+                                isBeingDragged: draggingPlanID == plan.id,
+                                canReorder: taskStore.canEditStorage,
                                 onSelect: {
                                     selectedPlan = plan
                                     showingOverview = false
                                 },
+                                onStartPlanDrag: {
+                                    draggingPlanID = plan.id
+                                },
                                 onDrop: { providers in
-                                    handleTaskDropOnPlan(providers: providers, targetPlan: plan)
+                                    handleSidebarPlanDrop(providers: providers, targetPlan: plan)
                                 }
                             )
                             .contextMenu {
+                                Button("Move Up") {
+                                    try? taskStore.movePlan(id: plan.id, offset: -1)
+                                }
+                                .disabled(!taskStore.canEditStorage || index == 0)
+
+                                Button("Move Down") {
+                                    try? taskStore.movePlan(id: plan.id, offset: 1)
+                                }
+                                .disabled(!taskStore.canEditStorage || index == sortedPlans.count - 1)
+
+                                Divider()
+
                                 Button("Edit...") {
                                     editingPlan = plan
                                 }
@@ -321,28 +341,7 @@ struct ContentView: View {
                             }
                         }
                         .onMove { from, to in
-                            debugLog("📝 Moving plan from \(from) to \(to)")
-                            var sortedPlans = taskStore.plans.sorted(by: { $0.order < $1.order })
-                            debugLog("📋 Sorted plans before move: \(sortedPlans.map { "\($0.name): \($0.order)" })")
-                            
-                            // Move the plans
-                            sortedPlans.move(fromOffsets: from, toOffset: to)
-                            
-                            // Now reassign order based on new positions
-                            for (index, _) in sortedPlans.enumerated() {
-                                sortedPlans[index].order = index
-                            }
-                            
-                            debugLog("📋 Sorted plans after move: \(sortedPlans.map { "\($0.name): \($0.order)" })")
-                            
-                            // Update the in-memory plans array
-                            taskStore.plans = sortedPlans
-                            
-                            // Update settings with new plan order
-                            taskStore.settings.planOrder = sortedPlans.map { $0.name }
-                            
-                            // Save settings to settings.yaml
-                            try? taskStore.saveSettings()
+                            try? taskStore.movePlans(fromOffsets: from, toOffset: to)
                         }
                     }
                     
@@ -355,7 +354,6 @@ struct ContentView: View {
                         .disabled(!taskStore.canEditStorage)
                     }
                 }
-                .id(taskStore.plans.map { "\($0.order)" }.joined(separator: ","))
                 .navigationSplitViewColumnWidth(min: 180, ideal: 200)
                 .background(
                     // Hidden buttons wire up ⌘1-⌘9 to jump directly to the plan at that
@@ -567,17 +565,44 @@ struct ContentView: View {
         showingOverview = false
     }
     
-    private func handleTaskDropOnPlan(providers: [NSItemProvider], targetPlan: Plan) -> Bool {
-        guard taskStore.canEditStorage, let provider = providers.first else { return false }
-        
-        provider.loadItem(forTypeIdentifier: "public.text", options: nil) { item, error in
-            guard let data = item as? Data,
-                  let taskIdString = String(data: data, encoding: .utf8),
-                  let taskId = UUID(uuidString: taskIdString) else {
+    private func handleSidebarPlanDrop(providers: [NSItemProvider], targetPlan: Plan) -> Bool {
+        guard taskStore.canEditStorage, let provider = providers.first else {
+            draggingPlanID = nil
+            return false
+        }
+
+        provider.loadItem(forTypeIdentifier: "public.text", options: nil) { item, _ in
+            let payload: String?
+            if let data = item as? Data {
+                payload = String(data: data, encoding: .utf8)
+            } else if let text = item as? String {
+                payload = text
+            } else {
+                payload = nil
+            }
+            guard let payload else {
+                DispatchQueue.main.async { draggingPlanID = nil }
                 return
             }
-            
+
+            if payload.hasPrefix("plan:"),
+               let sourcePlanID = UUID(uuidString: String(payload.dropFirst("plan:".count))) {
+                DispatchQueue.main.async {
+                    draggingPlanID = nil
+                    withAnimation(.taskToolQuickFeedback) {
+                        try? taskStore.movePlan(fromID: sourcePlanID, toID: targetPlan.id)
+                    }
+                }
+                return
+            }
+
+            guard let taskId = UUID(uuidString: payload) else {
+                DispatchQueue.main.async { draggingPlanID = nil }
+                return
+            }
+
             DispatchQueue.main.async {
+                draggingPlanID = nil
                 if let taskIndex = taskStore.tasks.firstIndex(where: { $0.id == taskId }) {
                     var task = taskStore.tasks[taskIndex]
                     let originalTask = task
@@ -616,49 +641,68 @@ struct ContentView: View {
     }
 }
 
-/// Sidebar row for a plan. Shows a highlighted background and drop indicator
-/// when a task is dragged over it, making cross-plan moves obvious.
+/// Sidebar row for a plan. Supports drag-to-reorder among plans as well as dropping
+/// tasks onto it for cross-plan moves.
 private struct PlanSidebarRow: View {
     let plan: Plan
     /// 1-9 shortcut number for this plan's position, or nil if beyond the first 9 plans.
     let shortcutNumber: Int?
     let isSelected: Bool
+    let isDraggingPlan: Bool
+    let isBeingDragged: Bool
+    let canReorder: Bool
     let onSelect: () -> Void
+    let onStartPlanDrag: () -> Void
     let onDrop: ([NSItemProvider]) -> Bool
     @State private var isTargeted = false
 
     var body: some View {
-        Button(action: onSelect) {
-            HStack {
-                ZStack {
-                    Circle()
-                        .fill(Color.fillForWhiteText(planColor: plan.color))
-                        .frame(width: 18, height: 18)
-                    if let shortcutNumber {
-                        Text("\(shortcutNumber)")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                }
-                Text(plan.name)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                Spacer()
-                if isTargeted {
-                    Image(systemName: "arrow.right.circle.fill")
-                        .foregroundColor(Color.from(string: plan.color))
-                        .transition(.scale.combined(with: .opacity))
+        HStack {
+            ZStack {
+                Circle()
+                    .fill(Color.fillForWhiteText(planColor: plan.color))
+                    .frame(width: 18, height: 18)
+                if let shortcutNumber {
+                    Text("\(shortcutNumber)")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.white)
                 }
             }
-            .padding(.vertical, 2)
-            .padding(.horizontal, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(isTargeted ? Color.from(string: plan.color).opacity(0.12) : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 7))
-            .animation(.taskToolQuickFeedback, value: isTargeted)
+            Text(plan.name)
+                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                .lineLimit(1)
+            Spacer()
+            if isTargeted && !isDraggingPlan {
+                Image(systemName: "arrow.right.circle.fill")
+                    .foregroundColor(Color.from(string: plan.color))
+                    .transition(.scale.combined(with: .opacity))
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 3)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(isTargeted ? Color.from(string: plan.color).opacity(0.14) : Color.clear)
+        )
+        .overlay(alignment: .top) {
+            if isTargeted && isDraggingPlan && !isBeingDragged {
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(height: 2)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .opacity(isBeingDragged ? 0.5 : 1.0)
+        .contentShape(RoundedRectangle(cornerRadius: 7))
+        .animation(.taskToolQuickFeedback, value: isTargeted)
+        .onTapGesture {
+            onSelect()
+        }
+        .onDrag {
+            guard canReorder else { return NSItemProvider() }
+            onStartPlanDrag()
+            return NSItemProvider(object: "plan:\(plan.id.uuidString)" as NSString)
+        }
         .listRowBackground(isSelected ? Color.accentColor.opacity(0.12) : nil)
         .onDrop(of: [.text], isTargeted: $isTargeted) { providers in
             onDrop(providers)
