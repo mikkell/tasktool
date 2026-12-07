@@ -10,18 +10,22 @@ A powerful, file-based task management application for macOS that stores all dat
 ## ✨ Features
 
 - 📊 **Kanban Board Interface** — Visual task management with drag-and-drop between customisable status columns
+- 🧭 **Overview Dashboard** — Cross-plan daily workspace with **Daily Focus**, **Needs Attention** (priority & upcoming/overdue due dates), **Waiting On & Follow-Ups**, **Notes & Reminders**, and **Habits**
+- 🚀 **Getting Things Done (GTD) Onboarding** — On first launch with no folder mapped, optionally scaffold a complete GTD folder structure (`Inbox`, `Next Actions`, `Waiting For`, `Projects`, `Someday Maybe`) with tailored columns and context tags
 - 📁 **File-Based Storage** — All data stored as markdown and YAML files; no database, no lock-in
-- 🔄 **Live File Watching** — Debounced auto-reload when files change externally (editor, CLI, OneDrive sync)
-- 🎨 **Custom Plans & Statuses** — Color-coded plans, each with fully configurable status columns
-- 🏷️ **Tagging System** — Add tags to tasks for easy search and filtering
-- 📅 **Due Dates** — Optional per-task due dates with a calendar picker
-- 🔍 **Drag & Drop** — Move tasks between status columns and between plans, or reorder them within a column
-- 🧩 **Task Bundling** — Drag one task card onto another and hold for 3 seconds to bundle them into a group card; a quicker drop instead reorders the dragged task next to it. Expand a bundle to view/manage each task, or remove one to unbundle (auto-dissolves when only one task remains). Each bundled task can have its own due date, set directly from the bundle view; the bundle's card on the board shows the earliest due date among its bundled tasks
-- 📦 **Archive** — Move completed tasks into a named subfolder under `Archived/` (defaults to the current date), so a batch of tasks done together stays grouped for later review
-- ✉️ **Outlook Capture** — Send a selected Outlook message to TaskTool's Inbox plan with its subject, sender, and received date
-- 💻 **CLI-Friendly** — All files are plain text; manipulate with `grep`, `sed`, LLMs, or any editor
-- 🔗 **Obsidian Compatible** — Full YAML 1.2 frontmatter compatibility via [Yams](https://github.com/jpsim/Yams)
-- ☁️ **OneDrive / cloud-folder safe** — Hardened file writes and file-watcher debouncing prevent sync conflicts
+- 🔄 **Embedded Git Sync & Live File Watching** — 3-way semantic GitHub sync with a live bottom status bar (tasks remain readable during sync; 15-minute poll, 60-second post-edit debounce) plus debounced local file watching for external editors and cloud folders
+- 🎨 **Custom Plans, Statuses & Plan Duplication** — Color-coded plans with configurable columns; duplicate any plan with all its settings/columns or use an existing plan as a template when creating a new one
+- ⚡ **Priorities & Recurring Tasks** — Set `High` / `Medium` / `Low` priority and `Daily` / `Weekdays` / `Weekly` / `Monthly` recurrence that auto-spawns the next task on completion
+- 🤝 **Stakeholder & Follow-Up Tracking** — Track `Waiting on` owners, tag stakeholders, and record a structured **Follow-Up Log** (channel, person, timestamp, notes)
+- 📸 **Global Screenshot-to-Task (`⌃⌥S`)** — Capture any screen region from anywhere on macOS; Vision OCR extracts a concise title and notes and saves straight to `Inbox` with a non-activating confirmation toast (or via the optional Quick Capture HUD and menu bar extra)
+- 🔎 **Command Palette (`⌘K`) & Board Filters (`⌘⇧F`)** — Instant search across titles, descriptions, tags, and stakeholders, plus live filtering by priority, due date, tag, stakeholder, and Waiting On
+- 🏷️ **Tagging System** — Global tag registry with inline pills, autocomplete, and bulk rename/delete in Settings
+- 📅 **Due Dates & Notifications** — Optional per-task due dates with calendar picker and macOS reminder notifications
+- 🌗 **Light & Dark Mode** — System, Light, or Dark appearance selectable in Settings
+- 🧩 **Task Bundling & Reordering** — Quick-drop onto another card to reorder; hold for 3 seconds to bundle into a group card with per-child due dates (surface earliest due date on the board)
+- 📦 **Archive** — Move completed tasks into a named subfolder under `Archived/` (defaults to today's date) for later review
+- ✉️ **Outlook Capture** — Drag an email from Outlook onto the Overview drop target to create a task in `Inbox` tagged `E-Mail`
+- 💻 **CLI-Friendly & Obsidian Compatible** — Plain text YAML 1.2 frontmatter via [Yams](https://github.com/jpsim/Yams), safe for OneDrive and Git workflows
 
 ## 📋 Table of Contents
 
@@ -34,7 +38,6 @@ A powerful, file-based task management application for macOS that stores all dat
 - [Development](#development)
 - [Testing](#testing)
 - [Troubleshooting](#troubleshooting)
-- [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -66,9 +69,9 @@ which writes it back into the shared project. Simulator builds need no team.
 ## 🎯 Quick Start
 
 1. **Launch TaskTool**
-2. **Choose a storage folder** — Select any folder (local drive, OneDrive, iCloud Drive, etc.)
-3. **Create a plan** — Click "Create Plan" in the sidebar (e.g., "Work", "Personal")
-4. **Add tasks** — Press **⌘N** or click "New Task" and start organising
+2. **Choose a storage folder** — On first launch, choose **Create with GTD Template** to scaffold a Getting Things Done folder structure (`Inbox`, `Next Actions`, `Waiting For`, `Projects`, `Someday Maybe`), or **Choose Empty or Existing Folder** to open any existing folder.
+3. **Create or duplicate plans** — Click "Create Plan" in the sidebar (optionally copying settings from an existing plan), or right-click any plan → **Duplicate…**.
+4. **Add tasks** — Press **⌘N**, click **+** in a column, or press **⌃⌥S** from anywhere on macOS to capture a screenshot straight into `Inbox`.
 
 ### Git sync and direct file access
 
@@ -121,19 +124,36 @@ Your storage folder will look like this after setup:
 
 ```
 TaskTool/
+├── Package.swift                        # SwiftPM package for TaskToolCore & sync tests
 ├── TaskTool/
-│   ├── TaskToolApp.swift       # App entry point and scene setup
-│   ├── ContentView.swift       # Kanban UI, drag-drop, sheets, alerts
-│   ├── OverviewView.swift      # Daily dashboard across plans
-│   ├── Task.swift              # Task model + fileName slug generation
-│   ├── Plan.swift              # Plan model + TaskStatus subtype
-│   ├── Settings.swift          # Global settings model
-│   ├── TaskStore.swift         # @MainActor state manager & file I/O
-│   ├── MarkdownParser.swift    # Markdown/YAML serialization (Yams)
-│   ├── OutlookEmailDrop.swift  # Outlook email drop parsing and feedback
+│   ├── TaskToolApp.swift                # App entry point, global hotkey & MenuBarExtra
+│   ├── ContentView.swift                # Kanban UI, onboarding, sheets, drag-drop, detail view
+│   ├── OverviewView.swift               # Daily dashboard (Focus, Needs Attention, Waiting On, Reminders, Habits)
+│   ├── SettingsView.swift               # General, Quick Capture, Appearance, Tags, Shortcuts, Git Sync
+│   ├── CommandPaletteView.swift         # ⌘K fuzzy search & quick actions
+│   ├── BoardFilterBar.swift             # ⌘⇧F inline board filters
+│   ├── TaskBoardFilter.swift            # Filter state & matching logic
+│   ├── ScreenshotQuickCaptureManager.swift # Global ⌃⌥S capture, Vision OCR, toast & HUD
+│   ├── ScreenshotTitleExtractor.swift   # Pure OCR title/body ranking & formatting
+│   ├── Task.swift                       # Task model, Priority, Recurrence, FollowUpEntry
+│   ├── Plan.swift                       # Plan model & TaskStatus subtype
+│   ├── Settings.swift                   # Global settings, habits & overview reminders
+│   ├── TaskStore.swift                  # @MainActor state manager, file I/O & GTD template
+│   ├── MarkdownParser.swift             # Markdown/YAML serialization (Yams)
+│   ├── MarkdownPreview.swift            # Rendered Markdown description preview
+│   ├── GitSyncFiles.swift               # Strict YAML schema validation & 3-way reconciliation
+│   ├── TaskSyncMerge.swift              # Field-level 3-way merge for tasks
+│   ├── RepositorySyncMerge.swift        # Repository-level 3-way merge
+│   ├── EmbeddedGitRepository.swift      # Embedded Git operations
+│   ├── AutoSyncScheduler.swift          # Foreground auto-sync scheduler (15 min poll, 60 s debounce)
+│   ├── GitSyncStatusBar.swift           # Bottom sync status bar
+│   ├── GitSyncSettingsTab.swift         # Git Sync settings UI
+│   ├── TaskNotificationManager.swift    # Local macOS due-date notifications
+│   ├── OutlookEmailDrop.swift           # Outlook email drop parsing
 │   └── Assets.xcassets/
-├── TaskToolTests/              # Unit tests
-└── TaskToolUITests/            # UI tests
+├── TaskToolTests/                       # macOS app unit tests
+├── TaskToolSyncTests/                   # SwiftPM TaskToolCore & Git sync tests
+└── TaskToolUITests/                     # UI tests
 ```
 
 ### Core Components
@@ -236,10 +256,21 @@ id: 550e8400-e29b-41d4-a716-446655440000
 type: task
 plan: Work
 status: In Progress
+priority: high
+recurrence: weekly
 due_date: 2026-02-15T00:00:00Z
 tags:
   - web
-  - priority
+  - launch
+waiting_on: Alex
+stakeholders:
+  - Alex
+  - Design Team
+follow_ups:
+  - date: 2026-02-02T10:15:00Z
+    person: Alex
+    channel: slack
+    note: Confirmed hero copy will be ready Friday
 created: 2026-01-22T09:47:00Z
 updated: 2026-02-02T10:30:00Z
 ---
@@ -293,16 +324,27 @@ statuses:
 ```yaml
 # TaskTool Settings
 plan_order:
-  - Work
-  - Personal
-  - Ideas
+  - Inbox
+  - Next Actions
+  - Waiting For
+  - Projects
+  - Someday Maybe
 available_tags:
+  - "@calls"
+  - "@computer"
   - bug
-  - auth
   - sales
+available_stakeholders:
+  - Alex
+  - Design Team
+overview_reminders:
+  - id: 9c1b2a4e-1234-4a5b-8c9d-0123456789ab
+    title: Q46 Go-Live
+    date: 2026-12-15
+    notes: Final readiness check with delivery leads
 ```
 
-> `available_tags` is a global registry of tags. Any tag added to a task is automatically saved here so it can be reused on other tasks without retyping. Tags can also be renamed or deleted for all tasks at once from Settings → Tags.
+> `available_tags` and `available_stakeholders` are global registries auto-populated whenever new tags or stakeholders are used on tasks. Tags can be renamed or deleted across all tasks from **Settings → Tags**.
 
 ### File Naming
 
@@ -320,8 +362,9 @@ If two tasks produce the same filename, the second receives a UUID suffix: `dupl
 
 | Action | How |
 |--------|-----|
-| Create | Sidebar → "Create Plan" |
-| Edit name / colour / description | Right-click plan → "Edit…" |
+| Create | Sidebar → "Create Plan" (optionally pick **Copy settings from** to base columns/color on an existing plan) |
+| Duplicate with settings | Right-click plan → **Duplicate…** (copies columns, colors, and description without tasks) |
+| Edit name / colour / description | Right-click plan → "Edit…" (renaming updates active and archived tasks automatically) |
 | Reorder | Drag plans in the sidebar |
 | Delete | Right-click → "Delete" (confirms before deleting all tasks) |
 | Customise statuses | Toolbar → "Edit Statuses" |
@@ -330,14 +373,14 @@ If two tasks produce the same filename, the second receives a UUID suffix: `dupl
 
 | Action | How |
 |--------|-----|
-| Create | **⌘N**, toolbar "New Task" button, or **+** in any column header |
-| Edit | Click a task card to open the detail sheet |
-| Record a reminder ping | Open task detail → "Ping" saves the timestamp in task metadata and shows the latest ping on the card; it does not send a message |
-| Move status | Drag task card to the target column |
-| Move to different plan | Drag task card to the plan name in the sidebar |
-| Reorder within a column | Drag a task card and drop it directly onto another card (a quick drop, released before the 3-second bundle hold) — it lands right before the card you dropped on |
-| Bundle tasks | Drag a task card onto another card and hold for 3 seconds (shown with a "+" badge once armed) before releasing to group them; click the bundle card to view/rename/unbundle |
-| Set a bundled task's due date | In the bundle view, click the calendar icon next to a task to set/change/clear its due date |
+| Create | **⌘N**, toolbar "New Task" button, or **+** in any column header (supports selecting Status, Due Date, Priority, Repeat, and Tags inline) |
+| Screenshot to Task | Press **⌃⌥S** anywhere on macOS (or use the menu bar icon) to capture a screen region; Vision OCR extracts a title and notes and saves to `Inbox` automatically (toggle instant-save vs. Quick Capture HUD in **Settings → General**) |
+| Edit | Click a task card to open the detail sheet (readable even while Git sync is running) |
+| Log a follow-up | Open task detail → **Log Follow-Up** (records timestamp, person, channel, and note in the Follow-Up Log; surfaces in Overview's **Waiting On & Follow-Ups**) |
+| Move status / plan | Drag task card to a column or sidebar plan, or use the **Plan** / **Status** selectors at the top of the task detail sheet |
+| Reorder within a column | Drag a task card and drop it directly onto another card (released before the 3-second bundle hold) |
+| Bundle tasks | Drag a task card onto another card and hold for 3 seconds (shown with a "+" badge once armed) to group them; click the bundle card to view/rename/unbundle or set per-child due dates |
+| Filter & Search | Press **⌘⇧F** for board filters (priority, due date, tags, stakeholders, Waiting On) or **⌘K** for the Command Palette |
 | Delete | Open task detail → "Delete Task" |
 | Archive done tasks | Toolbar → "Archive Done" → prompts for a subfolder name (defaults to today's date) → moves all Done-status tasks to `{plan}/Archived/{folder}/` |
 
@@ -346,6 +389,10 @@ If two tasks produce the same filename, the second receives a UUID suffix: `dupl
 | Shortcut | Action |
 |----------|--------|
 | **⌘N** | New task in the selected plan |
+| **⌘K** | Open Command Palette (fuzzy search across tasks & quick actions) |
+| **⌘⇧F** | Toggle Board Filter Bar |
+| **⌃⌥S** | Global Screenshot-to-Task capture (works from any app) |
+| **⌘1–⌘9** | Switch directly to plans 1–9 in the sidebar |
 | **⌘S** | Save task (inside the task editor) |
 | **Esc** | Cancel / close current sheet |
 
@@ -431,39 +478,34 @@ xcodebuild -project TaskTool.xcodeproj \
 ### Running Tests
 
 ```bash
-# All tests
-xcodebuild test \
-  -project TaskTool.xcodeproj \
-  -scheme TaskTool \
-  -destination 'platform=macOS'
-
-# Unit tests only
+# macOS app unit tests (from TaskTool/)
 xcodebuild test \
   -project TaskTool.xcodeproj \
   -scheme TaskTool \
   -destination 'platform=macOS' \
   -only-testing:TaskToolTests
 
-# Specific suite
+# Specific Xcode test class
 xcodebuild test \
   -project TaskTool.xcodeproj \
   -scheme TaskTool \
   -destination 'platform=macOS' \
   -only-testing:TaskToolTests/TaskStoreTests
+
+# Core & Git sync tests via SwiftPM (from TaskTool/)
+swift test
 ```
 
-### Test Suite (106 tests, 0 failures)
+### Test Suites
 
-| Suite | Tests | What is covered |
-|-------|-------|-----------------|
-| `TaskStoreTests` | 40 | Full CRUD for plans and tasks, rename, move between plans, archive, reload from disk, phantom-dir guard, filename collision guard, emoji filenames, updated-timestamp |
-| `MarkdownParserTests` | 34 | Parse/serialize task/plan/settings, roundtrips, YAML quoting, Yams native `Date` handling, missing frontmatter error, empty body, multiline body |
-| `TaskCreationTests` | 3 | Task routed to correct plan folder, multi-plan routing, custom status default |
-| `TaskTests` | 10 | Task model properties, fileName slug, UUID fallback for empty/emoji/special-char titles |
-| `PlanTests` | 6 | Plan model, default statuses, custom statuses |
-| `ColorExtensionTests` | 10 | All named colours, case-insensitivity, unknown-colour default |
-| `TaskToolUITests` | 2 | App launch in light mode and dark mode |
-| `TaskToolTests` | 1 | Placeholder |
+| Suite | Target | What is covered |
+|-------|--------|-----------------|
+| `TaskStoreTests` | `TaskToolTests` | Plan/task CRUD, plan duplication, GTD template, rename (active + archived), cross-plan move, bundling, reordering, archive, tags, reload & collision guards |
+| `FeatureTests` | `TaskToolTests` | Priority, recurrence, board filters, Overview reminders, stakeholders & follow-ups, Vision OCR title extraction |
+| `MarkdownParserTests` | `TaskToolTests` | Parse/serialize tasks, plans & settings, roundtrips, YAML quoting, Yams native `Date` handling |
+| `TaskCreationTests` | `TaskToolTests` | Task routing to correct plan folder and custom status defaults |
+| `TaskTests` / `PlanTests` / `ColorExtensionTests` | `TaskToolTests` | Model properties, filename slug & UUID fallback, status defaults, color helpers |
+| `TaskToolSyncTests` | SwiftPM (`swift test`) | `GitSyncFiles` strict schema validation, 3-way merge (`TaskSyncMerge`, `RepositorySyncMerge`), `AutoSyncScheduler`, `EmbeddedGitRepository`, `MobileTaskStore` |
 
 > **Note for contributors**: Unit tests set `taskStore.storageURL` directly rather than calling `setStorageLocation()`. This is intentional — `setStorageLocation` requires a security-scoped resource (only valid in the sandboxed production app).
 
