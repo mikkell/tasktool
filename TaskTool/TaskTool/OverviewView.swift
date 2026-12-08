@@ -46,7 +46,7 @@ private enum OverviewUrgency: Int {
     var color: Color {
         switch self {
         case .overdue: .red
-        case .dueToday: .orange
+        case .dueToday: .yellow
         case .blocked: .purple
         case .dueSoon: .blue
         case .inProgress: .green
@@ -690,7 +690,7 @@ struct OverviewView: View {
             let ago = -days
             return ("\(ago) day\(ago == 1 ? "" : "s") ago", .taskToolDanger)
         } else if days == 0 {
-            return ("Today", .taskToolDanger)
+            return ("Today", .taskToolWarning)
         } else if days == 1 {
             return ("Tomorrow", .taskToolWarning)
         } else if days <= 7 {

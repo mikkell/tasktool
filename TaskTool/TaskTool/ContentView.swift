@@ -1417,9 +1417,9 @@ struct TaskCard: View {
             return Color.green.opacity(isHovered ? 0.20 : 0.12)
         }
         switch dueUrgency {
-        case .overdue, .today: return Color.red.opacity(isHovered ? 0.20 : 0.12)
-        case .tomorrow:        return Color.yellow.opacity(isHovered ? 0.28 : 0.18)
-        case .upcoming:        return isHovered
+        case .overdue:          return Color.red.opacity(isHovered ? 0.20 : 0.12)
+        case .today, .tomorrow: return Color.yellow.opacity(isHovered ? 0.28 : 0.18)
+        case .upcoming:         return isHovered
                                     ? Color.accentColor.opacity(0.08)
                                     : Color(nsColor: .textBackgroundColor)
         }
@@ -1428,9 +1428,9 @@ struct TaskCard: View {
     private var dueDateColor: Color {
         if isDone { return .taskToolSuccess }
         switch dueUrgency {
-        case .overdue, .today: return .taskToolDanger
-        case .tomorrow:        return .taskToolWarning
-        case .upcoming:        return .taskToolSecondaryText
+        case .overdue:          return .taskToolDanger
+        case .today, .tomorrow: return .taskToolWarning
+        case .upcoming:         return .taskToolSecondaryText
         }
     }
 
