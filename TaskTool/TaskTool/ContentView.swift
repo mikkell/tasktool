@@ -1575,6 +1575,37 @@ struct TaskCard: View {
                 .foregroundColor(dueDateColor)
             }
 
+            if task.agentState != nil || (task.assignee != nil && !(task.assignee?.isEmpty ?? true)) {
+                HStack(spacing: 4) {
+                    if let state = task.agentState {
+                        HStack(spacing: 3) {
+                            Image(systemName: state.symbolName)
+                                .font(.caption2)
+                            Text(state.displayName)
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Color.from(string: state.colorName))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.from(string: state.colorName).opacity(0.14), in: Capsule())
+                    }
+                    if let assignee = task.assignee, !assignee.isEmpty {
+                        HStack(spacing: 3) {
+                            Image(systemName: "person.fill")
+                                .font(.system(size: 9))
+                            Text(assignee)
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                }
+            }
+
             if let waitingOn = task.waitingOn, !waitingOn.isEmpty {
                 HStack(spacing: 4) {
                     Image(systemName: "hourglass")
@@ -2925,6 +2956,9 @@ struct TaskDetailView: View {
     @State private var pingRecorded = false
     @State private var showingFollowUpPopover = false
     @State private var waitingOnInput: String
+    @State private var assigneeInput: String
+    @State private var newLinkInput = ""
+    @State private var newWorklogNote = ""
     @State private var hasDueDate: Bool
     @State private var subtasks: [SubTask]
     @State private var bodyNotes: String
@@ -2953,6 +2987,7 @@ struct TaskDetailView: View {
         self.task = task
         _editedTask = State(initialValue: task)
         _waitingOnInput = State(initialValue: task.waitingOn ?? "")
+        _assigneeInput = State(initialValue: task.assignee ?? "")
         _hasDueDate = State(initialValue: task.dueDate != nil)
         let parsed = Self.parseBody(task.body)
         _subtasks = State(initialValue: parsed.subtasks)
@@ -3366,6 +3401,151 @@ struct TaskDetailView: View {
                         .submitScope()
 
                         StakeholderInputView(stakeholders: $editedTask.stakeholders)
+
+                        Divider().padding(.vertical, 4)
+
+                        // Agent & Handoff
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Agent & Handoff")
+                                .font(.headline)
+
+                            HStack(spacing: 10) {
+                                Text("Assignee")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                TextField("Human or agent (e.g. copilot)…", text: $assigneeInput)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onChange(of: assigneeInput) { _, newValue in
+                                        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        editedTask.assignee = trimmed.isEmpty ? nil : trimmed
+                                    }
+
+                                Picker("Agent State", selection: $editedTask.agentState) {
+                                    Text("None").tag(AgentState?.none)
+                                    ForEach(AgentState.allCases, id: \.self) { state in
+                                        Label(state.displayName, systemImage: state.symbolName)
+                                            .tag(Optional(state))
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 150)
+                            }
+                            .submitScope()
+
+                            // Links (PRs, commits, docs)
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(editedTask.links, id: \.self) { link in
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "link")
+                                            .font(.caption)
+                                            .foregroundStyle(Color.accentColor)
+                                        if let url = URL(string: link), url.scheme != nil {
+                                            Link(link, destination: url)
+                                                .font(.caption)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        } else {
+                                            Text(link)
+                                                .font(.caption)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        Button {
+                                            editedTask.links.removeAll { $0 == link }
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                HStack(spacing: 6) {
+                                    TextField("Add PR, commit, or URL…", text: $newLinkInput)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption)
+                                        .onSubmit {
+                                            let trimmed = newLinkInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            if !trimmed.isEmpty, !editedTask.links.contains(trimmed) {
+                                                editedTask.links.append(trimmed)
+                                            }
+                                            newLinkInput = ""
+                                        }
+                                    Button("Add Link") {
+                                        let trimmed = newLinkInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if !trimmed.isEmpty, !editedTask.links.contains(trimmed) {
+                                            editedTask.links.append(trimmed)
+                                        }
+                                        newLinkInput = ""
+                                    }
+                                    .controlSize(.small)
+                                    .disabled(newLinkInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }
+                                .submitScope()
+                            }
+
+                            // Worklog timeline
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Worklog")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+
+                                let sortedWorklog = editedTask.worklog.sorted { $0.date > $1.date }
+                                if sortedWorklog.isEmpty {
+                                    Text("No agent or human worklog entries yet.")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.taskToolSecondaryText)
+                                } else {
+                                    ForEach(sortedWorklog) { entry in
+                                        HStack(alignment: .top, spacing: 8) {
+                                            Image(systemName: "cpu")
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.accentColor)
+                                                .padding(.top, 2)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: 6) {
+                                                    Text(entry.author)
+                                                        .font(.caption.weight(.semibold))
+                                                    Text(entry.date.formatted(date: .abbreviated, time: .shortened))
+                                                        .font(.system(.caption2, design: .monospaced))
+                                                        .foregroundStyle(Color.taskToolSecondaryText)
+                                                }
+                                                Text(entry.note)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.primary)
+                                            }
+                                        }
+                                        .padding(6)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                                    }
+                                }
+
+                                HStack(spacing: 6) {
+                                    TextField("Append worklog note…", text: $newWorklogNote)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption)
+                                        .onSubmit {
+                                            let trimmed = newWorklogNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            if !trimmed.isEmpty {
+                                                editedTask.worklog.append(WorklogEntry(date: Date(), author: NSFullUserName().isEmpty ? "human" : NSFullUserName(), note: trimmed))
+                                                newWorklogNote = ""
+                                            }
+                                        }
+                                    Button("Log") {
+                                        let trimmed = newWorklogNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if !trimmed.isEmpty {
+                                            editedTask.worklog.append(WorklogEntry(date: Date(), author: NSFullUserName().isEmpty ? "human" : NSFullUserName(), note: trimmed))
+                                            newWorklogNote = ""
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                    .disabled(newWorklogNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }
+                                .submitScope()
+                            }
+                        }
                     }
                     
                     // Priority & Recurrence

@@ -104,6 +104,8 @@ class TaskStore: ObservableObject {
     @Published private(set) var isSyncing = false
     @Published private(set) var gitRemoteURL: String?
     @Published private(set) var gitSyncMessage = "Git sync is not configured."
+    @Published private(set) var gitSyncInvalidFilePath: String?
+    @Published private(set) var gitSyncDiagnosticDetail: String?
     @Published private(set) var gitSyncConflicts: [String] = []
     @Published private(set) var needsGitRecovery = false
     @Published private(set) var gitStorageUnavailable = false
@@ -383,6 +385,8 @@ class TaskStore: ObservableObject {
             hasPendingLocalChanges = false
             lastGitSyncFailed = false
             gitSyncMessage = "Synced successfully."
+            gitSyncInvalidFilePath = nil
+            gitSyncDiagnosticDetail = nil
         } catch {
             showGitFailure(error)
         }
@@ -468,16 +472,84 @@ class TaskStore: ObservableObject {
 
     private func showGitFailure(_ error: Error) {
         lastGitSyncFailed = true
+        gitSyncInvalidFilePath = nil
+        gitSyncDiagnosticDetail = nil
         if let error = error as? TaskStoreError {
             gitSyncMessage = error.localizedDescription
         } else if let failure = error as? GitSyncFailure {
-            gitSyncMessage = failure.message
             gitSyncConflicts = failure.conflicts
             needsGitRecovery = needsGitRecovery || failure.requiresRecovery
+            if let invalidPath = failure.invalidFilePath {
+                gitSyncInvalidFilePath = invalidPath
+                if let storageURL,
+                   let data = try? Data(contentsOf: storageURL.appendingPathComponent(invalidPath)),
+                   let detail = GitSyncClient.diagnoseInvalidFile(path: invalidPath, data: data) {
+                    gitSyncDiagnosticDetail = detail
+                    gitSyncMessage = "\(invalidPath): \(detail)"
+                } else {
+                    gitSyncMessage = failure.message
+                }
+            } else {
+                gitSyncMessage = failure.message
+            }
             if !failure.conflicts.isEmpty || failure.requiresRecovery { autoSync.setPaused(true) }
         } else {
             gitSyncMessage = "Git setup or sync failed. Check storage access and repository configuration."
         }
+    }
+
+    /// URL of the file currently blocking Git sync validation, if any.
+    var gitSyncInvalidFileURL: URL? {
+        guard let storageURL, let path = gitSyncInvalidFilePath else { return nil }
+        return storageURL.appendingPathComponent(path)
+    }
+
+    /// Attempts to auto-repair a quarantined file (e.g. mismatched `plan:` header) and re-sync.
+    func repairInvalidSyncFileAndResync() async {
+        guard let storageURL, let path = gitSyncInvalidFilePath else { return }
+        markSaving()
+        if GitSyncClient.repairPlanMismatchIfPossible(at: storageURL, relativePath: path) {
+            gitSyncInvalidFilePath = nil
+            gitSyncDiagnosticDetail = nil
+            loadAllData()
+            await syncGit()
+        } else {
+            gitSyncMessage = "Could not auto-repair \(path). Open the file to fix: \(gitSyncDiagnosticDetail ?? "check YAML frontmatter")."
+        }
+    }
+
+    /// Writes/updates `AGENTS.md` in the workspace root so AI agents always see current plans, statuses, tags, and rules.
+    func regenerateAgentsMarkdown() {
+        guard let storageURL else { return }
+        let content = AgentsMarkdownGenerator.generate(plans: plans, settings: settings)
+        let url = storageURL.appendingPathComponent(AgentsMarkdownGenerator.fileName)
+        if (try? String(contentsOf: url, encoding: .utf8)) == content { return }
+        markSaving()
+        try? content.write(to: url, atomically: false, encoding: .utf8)
+    }
+
+    /// Appends a structured worklog entry (and optional links / agentState transition) to a task.
+    func appendWorklog(
+        to task: Task,
+        author: String,
+        note: String,
+        links: [String] = [],
+        agentState: AgentState? = nil
+    ) throws {
+        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedNote.isEmpty else { return }
+        var updated = task
+        updated.worklog.append(WorklogEntry(date: Date(), author: author, note: trimmedNote))
+        for link in links {
+            let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !updated.links.contains(trimmed) {
+                updated.links.append(trimmed)
+            }
+        }
+        if let agentState {
+            updated.agentState = agentState
+        }
+        try updateTask(updated)
     }
 
     func setAutoSyncActive(_ active: Bool) {
@@ -678,6 +750,7 @@ class TaskStore: ObservableObject {
         
         markSaving()
         try content.write(to: settingsFile, atomically: false, encoding: .utf8)
+        regenerateAgentsMarkdown()
         
         debugLog("✅ Settings saved to: \(settingsFile.path)")
     }

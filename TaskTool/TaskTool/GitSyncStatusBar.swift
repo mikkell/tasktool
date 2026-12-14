@@ -146,6 +146,37 @@ struct GitSyncStatusBar: View {
 
                 Spacer()
 
+                if let invalidURL = taskStore.gitSyncInvalidFileURL {
+                    Button {
+                        NSWorkspace.shared.open(invalidURL)
+                    } label: {
+                        Label("Open File", systemImage: "doc.text")
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .help("Open \(taskStore.gitSyncInvalidFilePath ?? "") in your default editor")
+
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([invalidURL])
+                    } label: {
+                        Image(systemName: "folder")
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .help("Reveal in Finder")
+
+                    Button {
+                        _Concurrency.Task { await taskStore.repairInvalidSyncFileAndResync() }
+                    } label: {
+                        Label("Auto-Repair", systemImage: "wand.and.stars")
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .disabled(taskStore.isSyncing)
+                    .help("Fix plan mismatch if possible and retry sync")
+                }
+
                 if taskStore.needsGitRecovery {
                     Button {
                         _Concurrency.Task { await taskStore.recoverGitSync() }

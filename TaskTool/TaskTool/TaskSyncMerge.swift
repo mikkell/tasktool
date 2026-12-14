@@ -68,6 +68,11 @@ enum TaskSyncMerge {
                 result.task.tags = merge("tags", ancestor.task.tags, left.task.tags, right.task.tags)
                 result.task.waitingOn = merge("waitingOn", ancestor.task.waitingOn, left.task.waitingOn, right.task.waitingOn)
                 result.task.stakeholders = merge("stakeholders", ancestor.task.stakeholders, left.task.stakeholders, right.task.stakeholders)
+                result.task.assignee = merge("assignee", ancestor.task.assignee, left.task.assignee, right.task.assignee)
+                result.task.agentState = merge("agentState", ancestor.task.agentState, left.task.agentState, right.task.agentState)
+                result.task.blockedBy = merge("blockedBy", ancestor.task.blockedBy, left.task.blockedBy, right.task.blockedBy)
+                result.task.links = mergeOrderedUnion(ancestor.task.links, left.task.links, right.task.links)
+                result.task.worklog = mergeWorklog(ancestor.task.worklog, left.task.worklog, right.task.worklog)
                 result.task.created = merge("created", ancestor.task.created, left.task.created, right.task.created)
                 result.task.completedAt = merge("completedAt", ancestor.task.completedAt, left.task.completedAt, right.task.completedAt)
                 result.task.pingHistory = merge("pingHistory", ancestor.task.pingHistory, left.task.pingHistory, right.task.pingHistory)
@@ -117,5 +122,37 @@ enum TaskSyncMerge {
             }
         }
         return indexed
+    }
+
+    private static func mergeOrderedUnion(_ original: [String], _ local: [String], _ remote: [String]) -> [String] {
+        if local == remote || remote == original { return local }
+        if local == original { return remote }
+        let removedByLocal = Set(original).subtracting(local)
+        let removedByRemote = Set(original).subtracting(remote)
+        var merged: [String] = []
+        var seen: Set<String> = []
+        for item in local + remote {
+            guard !removedByLocal.contains(item), !removedByRemote.contains(item),
+                  seen.insert(item).inserted else { continue }
+            merged.append(item)
+        }
+        return merged
+    }
+
+    private static func mergeWorklog(
+        _ original: [WorklogEntry], _ local: [WorklogEntry], _ remote: [WorklogEntry]
+    ) -> [WorklogEntry] {
+        if local == remote || remote == original { return local }
+        if local == original { return remote }
+        let removedByLocal = Set(original).subtracting(local)
+        let removedByRemote = Set(original).subtracting(remote)
+        var seen: Set<WorklogEntry> = []
+        var merged: [WorklogEntry] = []
+        for entry in local + remote {
+            guard !removedByLocal.contains(entry), !removedByRemote.contains(entry),
+                  seen.insert(entry).inserted else { continue }
+            merged.append(entry)
+        }
+        return merged.sorted { $0.date < $1.date }
     }
 }

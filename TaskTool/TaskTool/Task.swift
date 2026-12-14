@@ -148,6 +148,66 @@ struct FollowUpEntry: Codable, Hashable, Identifiable {
     }
 }
 
+enum AgentState: String, Codable, CaseIterable, Hashable {
+    case ready
+    case inProgress = "in_progress"
+    case needsReview = "needs_review"
+    case blocked
+
+    var displayName: String {
+        switch self {
+        case .ready: return "Ready for Agent"
+        case .inProgress: return "Agent Working"
+        case .needsReview: return "Needs Human Review"
+        case .blocked: return "Blocked"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .ready: return "Ready"
+        case .inProgress: return "Working"
+        case .needsReview: return "Needs Review"
+        case .blocked: return "Blocked"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .ready: return "sparkles"
+        case .inProgress: return "gearshape.2"
+        case .needsReview: return "eye.circle"
+        case .blocked: return "hand.raised"
+        }
+    }
+
+    var colorName: String {
+        switch self {
+        case .ready: return "blue"
+        case .inProgress: return "purple"
+        case .needsReview: return "orange"
+        case .blocked: return "red"
+        }
+    }
+}
+
+struct WorklogEntry: Codable, Hashable, Identifiable {
+    var date: Date
+    var author: String
+    var note: String
+
+    var id: String {
+        "\(date.timeIntervalSince1970)|\(author)|\(note)"
+    }
+
+    init(date: Date = Date(), author: String, note: String) {
+        self.date = date
+        let trimmedAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.author = trimmedAuthor.isEmpty ? "unknown" : trimmedAuthor
+        self.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 struct Task: Identifiable, Codable, Hashable {
     let id: UUID
     var title: String
@@ -159,6 +219,11 @@ struct Task: Identifiable, Codable, Hashable {
     var tags: [String]
     var waitingOn: String?
     var stakeholders: [String]
+    var assignee: String?
+    var agentState: AgentState?
+    var blockedBy: [UUID]
+    var links: [String]
+    var worklog: [WorklogEntry]
     var created: Date
     var updated: Date
     var completedAt: Date?
@@ -201,6 +266,11 @@ struct Task: Identifiable, Codable, Hashable {
         tags: [String] = [],
         waitingOn: String? = nil,
         stakeholders: [String] = [],
+        assignee: String? = nil,
+        agentState: AgentState? = nil,
+        blockedBy: [UUID] = [],
+        links: [String] = [],
+        worklog: [WorklogEntry] = [],
         created: Date = Date(),
         updated: Date = Date(),
         completedAt: Date? = nil,
@@ -222,6 +292,14 @@ struct Task: Identifiable, Codable, Hashable {
         let trimmedWaiting = waitingOn?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.waitingOn = (trimmedWaiting?.isEmpty == false) ? trimmedWaiting : nil
         self.stakeholders = stakeholders
+        let trimmedAssignee = assignee?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.assignee = (trimmedAssignee?.isEmpty == false) ? trimmedAssignee : nil
+        self.agentState = agentState
+        self.blockedBy = blockedBy
+        self.links = links
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        self.worklog = worklog
         self.created = created
         self.updated = updated
         self.completedAt = completedAt

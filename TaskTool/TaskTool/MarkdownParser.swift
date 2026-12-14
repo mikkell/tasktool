@@ -43,6 +43,13 @@ struct MarkdownParser {
         let stakeholders = (metadata["stakeholders"] as? [String] ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        let rawAssignee = (metadata["assignee"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let assignee = (rawAssignee?.isEmpty == false) ? rawAssignee : nil
+        let agentState = (metadata["agent_state"] as? String).flatMap { AgentState(rawValue: $0.lowercased()) }
+        let blockedBy = (metadata["blocked_by"] as? [String] ?? []).compactMap { UUID(uuidString: $0) }
+        let links = (metadata["links"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         let bundledTaskIDs = (metadata["bundled_task_ids"] as? [String] ?? []).compactMap { UUID(uuidString: $0) }
         let parentBundleID = (metadata["parent_bundle_id"] as? String).flatMap { UUID(uuidString: $0) }
         let order = metadata["order"] as? Int ?? 0
@@ -86,6 +93,20 @@ struct MarkdownParser {
             let note = entry["note"] as? String ?? ""
             return FollowUpEntry(date: date, person: person, channel: channel, note: note)
         }.sorted { $0.date < $1.date }
+        let worklog = (metadata["worklog"] as? [[String: Any]] ?? []).compactMap { entry -> WorklogEntry? in
+            let parsedDate: Date?
+            if let dateString = entry["date"] as? String {
+                parsedDate = parsePingTimestamp(dateString)
+            } else if let dateValue = entry["date"] as? Date {
+                parsedDate = dateValue
+            } else {
+                parsedDate = nil
+            }
+            guard let date = parsedDate else { return nil }
+            let author = entry["author"] as? String ?? "unknown"
+            let note = entry["note"] as? String ?? ""
+            return WorklogEntry(date: date, author: author, note: note)
+        }.sorted { $0.date < $1.date }
         
         return Task(
             id: UUID(uuidString: id) ?? UUID(),
@@ -98,6 +119,11 @@ struct MarkdownParser {
             tags: tags,
             waitingOn: waitingOn,
             stakeholders: stakeholders,
+            assignee: assignee,
+            agentState: agentState,
+            blockedBy: blockedBy,
+            links: links,
+            worklog: worklog,
             created: created,
             updated: updated,
             completedAt: completedAt,
@@ -169,6 +195,39 @@ struct MarkdownParser {
             frontmatter += "\nstakeholders:"
             for person in task.stakeholders {
                 frontmatter += "\n  - \(yamlQuote(person))"
+            }
+        }
+
+        if let assignee = task.assignee, !assignee.isEmpty {
+            frontmatter += "\nassignee: \(yamlQuote(assignee))"
+        }
+
+        if let agentState = task.agentState {
+            frontmatter += "\nagent_state: \(agentState.rawValue)"
+        }
+
+        if !task.blockedBy.isEmpty {
+            frontmatter += "\nblocked_by:"
+            for depID in task.blockedBy {
+                frontmatter += "\n  - \(depID.uuidString)"
+            }
+        }
+
+        if !task.links.isEmpty {
+            frontmatter += "\nlinks:"
+            for link in task.links {
+                frontmatter += "\n  - \(yamlQuote(link))"
+            }
+        }
+
+        if !task.worklog.isEmpty {
+            frontmatter += "\nworklog:"
+            for entry in task.worklog.sorted(by: { $0.date < $1.date }) {
+                frontmatter += "\n  - date: \(yamlQuote(fractionalISO8601Formatter.string(from: entry.date)))"
+                frontmatter += "\n    author: \(yamlQuote(entry.author))"
+                if !entry.note.isEmpty {
+                    frontmatter += "\n    note: \(yamlQuote(entry.note))"
+                }
             }
         }
         

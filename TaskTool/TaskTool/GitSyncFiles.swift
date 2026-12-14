@@ -78,6 +78,7 @@ enum GitSyncFiles {
                 try keys(metadata, allowed: [
                     "id", "type", "plan", "status", "order", "priority", "recurrence",
                     "due_date", "tags", "waiting_on", "stakeholders",
+                    "assignee", "agent_state", "blocked_by", "links", "worklog",
                     "created", "updated", "completed_at", "ping_history", "follow_ups",
                     "bundled_task_ids", "parent_bundle_id"
                 ], path: path)
@@ -100,13 +101,35 @@ enum GitSyncFiles {
                 if let waitingOn = metadata["waiting_on"], !(waitingOn is String) {
                     throw GitSyncError.invalidMetadata(path)
                 }
+                if let assignee = metadata["assignee"], !(assignee is String) {
+                    throw GitSyncError.invalidMetadata(path)
+                }
+                if let agentState = metadata["agent_state"] {
+                    guard let value = agentState as? String, AgentState(rawValue: value.lowercased()) != nil else {
+                        throw GitSyncError.invalidMetadata(path)
+                    }
+                }
                 for key in ["due_date", "completed_at"] where metadata[key] != nil {
                     guard date(metadata[key]) else { throw GitSyncError.invalidMetadata(path) }
                 }
-                for key in ["tags", "stakeholders", "bundled_task_ids"] where metadata[key] != nil {
+                for key in ["tags", "stakeholders", "links", "bundled_task_ids", "blocked_by"] where metadata[key] != nil {
                     guard let values = metadata[key] as? [String],
-                          key != "bundled_task_ids" || values.allSatisfy({ uuid($0) }) else {
+                          (key != "bundled_task_ids" && key != "blocked_by") || values.allSatisfy({ uuid($0) }) else {
                         throw GitSyncError.invalidMetadata(path)
+                    }
+                }
+                if let rawWorklog = metadata["worklog"] {
+                    guard let entries = rawWorklog as? [[String: Any]] else {
+                        throw GitSyncError.invalidMetadata(path)
+                    }
+                    for entry in entries {
+                        try keys(entry, allowed: ["date", "author", "note"], path: path)
+                        guard date(entry["date"], fractional: true), entry["author"] is String else {
+                            throw GitSyncError.invalidMetadata(path)
+                        }
+                        if let note = entry["note"], !(note is String) {
+                            throw GitSyncError.invalidMetadata(path)
+                        }
                     }
                 }
                 if let parent = metadata["parent_bundle_id"], !uuid(parent) { throw GitSyncError.invalidMetadata(path) }
@@ -284,6 +307,136 @@ enum GitSyncFiles {
         let validation = try RepositorySyncMerge.reconcile(base: roundtrip, local: roundtrip, remote: roundtrip)
         guard validation.canApply else { throw GitSyncError.conflicts(validation.conflicts) }
         return files
+    }
+
+    private static let allowedTaskKeys: Set<String> = [
+        "id", "type", "plan", "status", "order", "priority", "recurrence",
+        "due_date", "tags", "waiting_on", "stakeholders",
+        "assignee", "agent_state", "blocked_by", "links", "worklog",
+        "created", "updated", "completed_at", "ping_history", "follow_ups",
+        "bundled_task_ids", "parent_bundle_id"
+    ]
+
+    /// Produces a human-readable explanation of why a TaskTool file failed sync metadata validation.
+    static func diagnoseInvalidFile(path: String, data: Data) -> String? {
+        let parts = path.split(separator: "/")
+        let isPlan = parts.count == 2 && parts[1] == "plan.yaml"
+        let isTask = parts.count >= 2 && path.hasSuffix(".md") && parts[1] != "attachments"
+        guard isPlan || isTask || path == "settings.yaml" else { return nil }
+        guard let text = String(data: data, encoding: .utf8) else {
+            return "File is not valid UTF-8 text."
+        }
+
+        let yaml: String
+        if isTask {
+            let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+            guard normalized.hasPrefix("---\n"),
+                  let end = normalized.range(of: "\n---\n", range: normalized.index(normalized.startIndex, offsetBy: 4)..<normalized.endIndex) else {
+                return "Missing or malformed YAML frontmatter delimiters (`---`)."
+            }
+            yaml = String(normalized[normalized.index(normalized.startIndex, offsetBy: 4)..<end.lowerBound])
+        } else {
+            yaml = text
+        }
+
+        let metadata: [String: Any]
+        do {
+            guard let parsed = try Yams.load(yaml: yaml) as? [String: Any] else {
+                return "YAML root must be a key-value mapping."
+            }
+            metadata = parsed
+        } catch {
+            return "YAML syntax error: \(error.localizedDescription)"
+        }
+
+        if isTask {
+            let unknownKeys = Set(metadata.keys).subtracting(allowedTaskKeys).sorted()
+            if !unknownKeys.isEmpty {
+                return "Unknown frontmatter key(s): \(unknownKeys.joined(separator: ", "))."
+            }
+            if !uuid(metadata["id"]) { return "Missing or invalid UUID in `id`." }
+            if metadata["type"] as? String != "task" { return "`type` must be `task`." }
+            let expectedPlan = String(parts[0])
+            let actualPlan = metadata["plan"] as? String
+            if actualPlan != expectedPlan {
+                return "`plan` is `\(actualPlan ?? "<missing>")` but file is in folder `\(expectedPlan)/`."
+            }
+            if !(metadata["status"] is String) { return "Missing or invalid `status`." }
+            if !date(metadata["created"]) { return "Missing or invalid ISO8601 `created` timestamp." }
+            if !date(metadata["updated"]) { return "Missing or invalid ISO8601 `updated` timestamp." }
+            if let priority = metadata["priority"],
+               !((priority as? String).flatMap({ TaskPriority(rawValue: $0.lowercased()) }) != nil) {
+                return "Invalid `priority` value `\(priority)` (expected low, medium, or high)."
+            }
+            if let recurrence = metadata["recurrence"],
+               !((recurrence as? String).flatMap({ TaskRecurrence(rawValue: $0.lowercased()) }) != nil) {
+                return "Invalid `recurrence` value `\(recurrence)`."
+            }
+            if let agentState = metadata["agent_state"],
+               !((agentState as? String).flatMap({ AgentState(rawValue: $0.lowercased()) }) != nil) {
+                return "Invalid `agent_state` value `\(agentState)` (expected ready, in_progress, needs_review, or blocked)."
+            }
+            for key in ["due_date", "completed_at"] where metadata[key] != nil {
+                if !date(metadata[key]) { return "Invalid ISO8601 date in `\(key)`." }
+            }
+            for key in ["tags", "stakeholders", "links", "bundled_task_ids", "blocked_by"] where metadata[key] != nil {
+                guard let values = metadata[key] as? [String] else {
+                    return "`\(key)` must be a list of strings."
+                }
+                if (key == "bundled_task_ids" || key == "blocked_by") && !values.allSatisfy({ uuid($0) }) {
+                    return "`\(key)` contains a non-UUID entry."
+                }
+            }
+            if let rawWorklog = metadata["worklog"] {
+                guard let entries = rawWorklog as? [[String: Any]] else {
+                    return "`worklog` must be a list of `{ date, author, note }` entries."
+                }
+                for entry in entries {
+                    let extra = Set(entry.keys).subtracting(["date", "author", "note"]).sorted()
+                    if !extra.isEmpty { return "Unknown key(s) in `worklog`: \(extra.joined(separator: ", "))." }
+                    if !date(entry["date"], fractional: true) { return "Invalid `date` in `worklog` entry." }
+                    if !(entry["author"] is String) { return "Missing `author` string in `worklog` entry." }
+                }
+            }
+        } else if isPlan {
+            let expectedName = String(parts[0])
+            let actualName = metadata["name"] as? String
+            if actualName != expectedName {
+                return "`name` is `\(actualName ?? "<missing>")` but folder is `\(expectedName)/`."
+            }
+            if !uuid(metadata["id"]) { return "Missing or invalid UUID in `id`." }
+            if !date(metadata["created"]) { return "Missing or invalid ISO8601 `created` timestamp." }
+        }
+
+        do {
+            _ = try decode([path: GitSyncFile(data: data)])
+            return nil
+        } catch {
+            return "File failed schema validation."
+        }
+    }
+
+    /// Auto-repairs a task file whose only metadata mismatch is `plan:` disagreeing with its folder.
+    @discardableResult
+    static func repairPlanMismatchIfPossible(at rootURL: URL, relativePath: String) -> Bool {
+        let parts = relativePath.split(separator: "/")
+        guard parts.count >= 2, relativePath.hasSuffix(".md"), parts[1] != "attachments" else { return false }
+        let fileURL = rootURL.appendingPathComponent(relativePath)
+        guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return false }
+        let folderPlan = String(parts[0])
+        guard var task = try? MarkdownParser.parseTask(from: raw, plan: folderPlan) else { return false }
+        task.plan = folderPlan
+        let rewritten = MarkdownParser.serializeTask(task)
+        guard let data = rewritten.data(using: .utf8),
+              (try? decode([relativePath: GitSyncFile(data: data)])) != nil else {
+            return false
+        }
+        do {
+            try rewritten.write(to: fileURL, atomically: false, encoding: .utf8)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private static func keys(_ metadata: [String: Any], allowed: Set<String>, path: String) throws {

@@ -5,7 +5,8 @@ let package = Package(
     name: "TaskToolCore",
     platforms: [.macOS(.v13), .iOS(.v16)],
     products: [
-        .library(name: "TaskToolCore", targets: ["TaskToolCore"])
+        .library(name: "TaskToolCore", targets: ["TaskToolCore"]),
+        .executable(name: "tasktool", targets: ["tasktool"])
     ],
     dependencies: [
         .package(url: "https://github.com/jpsim/Yams.git", exact: "5.4.0"),
@@ -32,8 +33,14 @@ let package = Package(
                 "ScreenshotTitleExtractor.swift",
                 "MarkdownParser.swift", "TaskSyncMerge.swift", "RepositorySyncMerge.swift",
                 "GitHubCredentials.swift", "GitSyncFiles.swift", "EmbeddedGitRepository.swift", "GitSyncClient.swift",
-                "MobileTaskStore.swift", "AutoSyncScheduler.swift", "MarkdownPreview.swift"
+                "MobileTaskStore.swift", "AutoSyncScheduler.swift", "MarkdownPreview.swift",
+                "AgentsMarkdownGenerator.swift", "TaskWorkspace.swift", "TaskToolMCPServer.swift"
             ]
+        ),
+        .executableTarget(
+            name: "tasktool",
+            dependencies: ["TaskToolCore"],
+            path: "Sources/tasktool"
         ),
         .testTarget(
             name: "TaskToolSyncTests",

@@ -78,6 +78,25 @@ struct BoardFilterBar: View {
                         filter.waitingOnOnly.toggle()
                     }
 
+                    chipDivider
+
+                    // Agent handoff state chips
+                    ForEach(AgentState.allCases, id: \.self) { state in
+                        let isSelected = filter.selectedAgentStates.contains(state)
+                        FilterChip(
+                            title: state.displayName,
+                            systemImage: state.symbolName,
+                            isSelected: isSelected,
+                            tint: Color.from(string: state.colorName)
+                        ) {
+                            if isSelected {
+                                filter.selectedAgentStates.remove(state)
+                            } else {
+                                filter.selectedAgentStates.insert(state)
+                            }
+                        }
+                    }
+
                     if !availableStakeholders.isEmpty {
                         Menu {
                             Button {

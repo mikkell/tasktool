@@ -279,6 +279,7 @@ struct OverviewView: View {
                 remindersSection
                 habitTracker
                 priorityTasks
+                agentReviewSection
                 waitingOnSection
             }
             .padding(28)
@@ -823,6 +824,79 @@ struct OverviewView: View {
                     }
                 }
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+
+    private var needsReviewTasks: [Task] {
+        filteredBoardTasks
+            .filter { !taskStore.isDoneTask($0) && $0.agentState == .needsReview }
+            .sorted { $0.updated > $1.updated }
+    }
+
+    @ViewBuilder
+    private var agentReviewSection: some View {
+        let items = needsReviewTasks
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("Needs Human Review", systemImage: "eye.circle.fill")
+                        .font(.title2.bold())
+                        .foregroundStyle(Color.taskToolWarning)
+                    Spacer()
+                    Text("\(items.count) task\(items.count == 1 ? "" : "s") handed off by agents")
+                        .font(.caption)
+                        .foregroundStyle(Color.taskToolSecondaryText)
+                }
+
+                VStack(spacing: 8) {
+                    ForEach(items) { task in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(task.title)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                HStack(spacing: 8) {
+                                    Text("\(task.plan) · \(task.status)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if let assignee = task.assignee, !assignee.isEmpty {
+                                        Text("@\(assignee)")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                    if let latestNote = task.worklog.sorted(by: { $0.date > $1.date }).first?.note {
+                                        Text("— \(latestNote)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            Spacer()
+                            Button {
+                                var approved = task
+                                approved.agentState = nil
+                                try? taskStore.updateTask(approved)
+                            } label: {
+                                Label("Clear Review", systemImage: "checkmark.circle")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!taskStore.canEditStorage)
+                        }
+                        .padding(12)
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.taskToolWarning.opacity(0.35), lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            taskToOpen = task
+                        }
+                    }
+                }
             }
         }
     }

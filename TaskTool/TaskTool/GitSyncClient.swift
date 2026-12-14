@@ -4,17 +4,20 @@ public struct GitSyncFailure: LocalizedError {
     public let message: String
     public let conflicts: [String]
     public let requiresRecovery: Bool
+    public let invalidFilePath: String?
     public var errorDescription: String? { message }
 
-    public init(message: String, conflicts: [String] = [], requiresRecovery: Bool = false) {
+    public init(message: String, conflicts: [String] = [], requiresRecovery: Bool = false, invalidFilePath: String? = nil) {
         self.message = message
         self.conflicts = conflicts
         self.requiresRecovery = requiresRecovery
+        self.invalidFilePath = invalidFilePath
     }
 
     init(_ error: Error, pendingApplication: Bool = false) {
         var details: [String] = []
         var recovery = pendingApplication
+        var invalidPath: String?
         let message: String
         switch error {
         case GitHubCredentialError.invalidRemote:
@@ -46,6 +49,7 @@ public struct GitSyncFailure: LocalizedError {
             message = "Choose a status that belongs to the selected plan."
         case GitSyncError.invalidMetadata(let path), GitSyncError.unsupportedFile(let path):
             message = "Sync cannot safely process \(path). Check its format, IDs and file type."
+            invalidPath = path
         case GitSyncError.pushRejected:
             message = "Another device pushed first. Your local commit is safe; sync again."
         case GitSyncError.operation(let operation, let code):
@@ -53,7 +57,7 @@ public struct GitSyncFailure: LocalizedError {
         default:
             message = "Git sync failed. Check storage access and retry. Committed data remains in Git."
         }
-        self.init(message: message, conflicts: details, requiresRecovery: recovery)
+        self.init(message: message, conflicts: details, requiresRecovery: recovery, invalidFilePath: invalidPath)
     }
 }
 
@@ -62,6 +66,19 @@ public actor GitSyncClient {
     private var repository: EmbeddedGitRepository?
     private var remote: GitHubRemote?
     private let tokens = KeychainGitHubTokenStore()
+
+    public static func validateFile(path: String, data: Data) throws {
+        _ = try GitSyncFiles.decode([path: GitSyncFile(data: data)])
+    }
+
+    public static func diagnoseInvalidFile(path: String, data: Data) -> String? {
+        GitSyncFiles.diagnoseInvalidFile(path: path, data: data)
+    }
+
+    @discardableResult
+    public static func repairPlanMismatchIfPossible(at rootURL: URL, relativePath: String) -> Bool {
+        GitSyncFiles.repairPlanMismatchIfPossible(at: rootURL, relativePath: relativePath)
+    }
 
     public init() {}
 

@@ -33,6 +33,7 @@ enum DueDateFilter: String, CaseIterable, Hashable {
 struct TaskBoardFilter: Equatable {
     var selectedTags: Set<String> = []
     var selectedPriorities: Set<TaskPriority> = []
+    var selectedAgentStates: Set<AgentState> = []
     var selectedStakeholder: String? = nil
     var waitingOnOnly: Bool = false
     var dueDateFilter: DueDateFilter? = nil
@@ -42,6 +43,7 @@ struct TaskBoardFilter: Equatable {
     var isActive: Bool {
         !selectedTags.isEmpty
             || !selectedPriorities.isEmpty
+            || !selectedAgentStates.isEmpty
             || selectedStakeholder != nil
             || waitingOnOnly
             || dueDateFilter != nil
@@ -52,6 +54,7 @@ struct TaskBoardFilter: Equatable {
     var activeFilterCount: Int {
         selectedTags.count
             + selectedPriorities.count
+            + selectedAgentStates.count
             + (selectedStakeholder != nil ? 1 : 0)
             + (waitingOnOnly ? 1 : 0)
             + (dueDateFilter != nil ? 1 : 0)
@@ -62,6 +65,7 @@ struct TaskBoardFilter: Equatable {
     mutating func clear() {
         selectedTags.removeAll()
         selectedPriorities.removeAll()
+        selectedAgentStates.removeAll()
         selectedStakeholder = nil
         waitingOnOnly = false
         dueDateFilter = nil
@@ -84,8 +88,15 @@ struct TaskBoardFilter: Equatable {
                 || task.body.lowercased().contains(query)
                 || task.tags.contains(where: { $0.lowercased().contains(query) })
                 || (task.waitingOn?.lowercased().contains(query) ?? false)
+                || (task.assignee?.lowercased().contains(query) ?? false)
                 || task.stakeholders.contains(where: { $0.lowercased().contains(query) })
             if !matchesSearch { return false }
+        }
+
+        if !selectedAgentStates.isEmpty {
+            guard let state = task.agentState, selectedAgentStates.contains(state) else {
+                return false
+            }
         }
 
         if waitingOnOnly {
