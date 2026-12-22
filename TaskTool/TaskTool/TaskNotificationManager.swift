@@ -115,10 +115,11 @@ final class TaskNotificationManager: ObservableObject {
 
         guard let center = notificationCenter else { return }
         center.getPendingNotificationRequests { requests in
+            let currentCenter = UNUserNotificationCenter.current()
             let existingIDs = requests
                 .map(\.identifier)
                 .filter { $0.hasPrefix(NotificationPlanner.identifierPrefix) }
-            center.removePendingNotificationRequests(withIdentifiers: existingIDs)
+            currentCenter.removePendingNotificationRequests(withIdentifiers: existingIDs)
 
             for spec in specs {
                 let content = UNMutableNotificationContent()
@@ -132,7 +133,7 @@ final class TaskNotificationManager: ObservableObject {
                 )
                 let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
                 let request = UNNotificationRequest(identifier: spec.identifier, content: content, trigger: trigger)
-                center.add(request)
+                currentCenter.add(request)
             }
         }
     }

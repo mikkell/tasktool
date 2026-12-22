@@ -3,8 +3,8 @@ import Foundation
 /// Foreground-only scheduling; stores remain responsible for serializing file access.
 @MainActor
 public final class AutoSyncScheduler {
-    public static let defaultEditDebounceInterval: TimeInterval = 60
-    public static let defaultPollInterval: TimeInterval = 900
+    nonisolated public static let defaultEditDebounceInterval: TimeInterval = 60
+    nonisolated public static let defaultPollInterval: TimeInterval = 900
 
     private let canSync: () -> Bool
     private let sync: () async -> Void

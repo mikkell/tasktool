@@ -6,14 +6,14 @@
 import Foundation
 
 /// A single recognized line of text from Vision OCR with normalized geometry (0...1).
-struct OCRTextBlock: Equatable {
+struct OCRTextBlock: Equatable, Sendable {
     let text: String
     /// Normalized bounding box height (0...1), used to detect headings / prominent text.
     let height: Double
     /// Normalized vertical position from top (0 = top, 1 = bottom).
     let topY: Double
 
-    init(text: String, height: Double = 0.03, topY: Double = 0.5) {
+    nonisolated init(text: String, height: Double = 0.03, topY: Double = 0.5) {
         self.text = text
         self.height = height
         self.topY = topY

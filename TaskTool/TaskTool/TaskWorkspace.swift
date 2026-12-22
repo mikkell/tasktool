@@ -4,7 +4,7 @@
 //
 
 import Foundation
-#if canImport(TaskToolCore)
+#if !SWIFT_PACKAGE && canImport(TaskToolCore)
 import TaskToolCore
 #endif
 
